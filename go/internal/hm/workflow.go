@@ -121,6 +121,18 @@ func checkWorkflowCfg(key, value string) error {
 		if n, err := strconv.Atoi(strings.TrimSpace(value)); err != nil || n < 1 {
 			return fmt.Errorf("task_workflow_agents %q refused: use a number of 1 or more", value)
 		}
+	case "workflow_engine":
+		if value != "on" && value != "off" {
+			return fmt.Errorf("workflow_engine %q refused: use on or off", value)
+		}
+	case "workflow_ci":
+		if value != "github" && value != "local" && value != "none" {
+			return fmt.Errorf("workflow_ci %q refused: use github, local or none", value)
+		}
+	case "workflow_reviewer_session":
+		if value != "fresh" && value != "keep" {
+			return fmt.Errorf("workflow_reviewer_session %q refused: use fresh or keep", value)
+		}
 	}
 	return nil
 }
