@@ -19,11 +19,11 @@ var rolesCommandTree = map[string][]string{
 	"ask":      {"add", "list", "answer", "withdraw"},
 	"boss":     {"start", "stop", "status", "guard", "hook"},
 	"check":    {"public-text"},
-	"gate":     {"hook", "retry", "exec"},
+	"gate":     {"hook", "agy-hook", "retry", "exec"},
 	"goal":     {"new", "list", "show", "tokens", "edit", "close", "status", "approve"},
 	"guard":    {"export"},
 	"herdr":    {"names"},
-	"judge":    {"hook", "packet"},
+	"judge":    {"hook", "agy-hook", "packet"},
 	"launchd":  {"daemon", "digest", "health", "obs"},
 	"lesson":   {"list", "show", "add", "edit", "verify", "reopen", "link", "apply"},
 	"local":    {"coordinator", "trust", "clean"},
@@ -42,12 +42,13 @@ var rolesCommandTree = map[string][]string{
 	"standby":  {"check"},
 	"task":     {"lint", "add", "list", "show", "update", "cancel", "retry", "requeue", "budget"},
 	"upstream": {"add", "status", "serve"},
+	"wf":       {"version", "status", "tick", "incidents", "start", "resume", "blocked", "built", "review", "tsr"},
 }
 
 // rolesHidden is what hivemill dispatches but leaves out of its usage text.
 var rolesHidden = []string{
 	"console", "release-run", "worker-credential", "local", "local coordinator", "local trust", "local clean", "boss guard", "boss hook", "gate exec", "planner hook",
-	"project profile", "project review", "run hook-session", "task retry", "task requeue",
+	"project profile", "project review", "run hook-session", "task retry", "task requeue", "gate agy-hook", "judge agy-hook",
 }
 
 // rolesProse is English that reads like a command.

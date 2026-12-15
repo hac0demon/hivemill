@@ -110,7 +110,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		"proofs touched --base REF [--root DIR] [--ios-dir DIR --xcode-workspace PATH|--xcode-project PATH --xcode-scheme NAME] | " +
 		"obs --preview | obs [--listen HOST] [--port N] [--json] | obs --hub [--peers URL,URL] | obs pull --from HOST:PATH [--as NAME] | obs sources | " +
 		"otel export [--since D] [--endpoint URL] [--pulled] [--dry-run] | " +
-		"waste [--since 24h] [--json] [--alert]"
+		"waste [--since 24h] [--json] [--alert] | " +
+		"wf version|status|tick|incidents|start|resume|blocked|built|review|tsr"
 	if len(args) > 0 && args[0] == "guard" && !isGuardExport(args) { // a hook: its arguments and stdin are the guard's, never a help request
 		return cmdGuard(args[1:], stdin, stdout, stderr)
 	}
@@ -338,6 +339,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 			err = r.RetryGate(strings.ToUpper(arg(2)))
 		case a == "hook":
 			err = r.GateHook(stdin, stdout)
+		case a == "agy-hook":
+			err = r.AgyGateHook(stdin, stdout)
 		case taskRe.MatchString(a):
 			run, e := r.Store.Run(strings.ToUpper(a))
 			if e != nil || run == nil {
@@ -358,6 +361,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		switch arg(1) {
 		case "hook":
 			err = r.JudgeHook(stdin, stdout)
+		case "agy-hook":
+			err = r.AgyJudgeHook(stdin, stdout)
 		case "packet":
 			run, e := r.Store.Run(strings.ToUpper(arg(2)))
 			if e != nil || run == nil {
@@ -609,6 +614,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		return cmdSpend(r, args[1:], stdout, stderr)
 	case "waste":
 		return cmdWaste(r, args[1:], stdout, stderr)
+	case "wf":
+		return cmdWF(r, args[1:], stdin, stdout, stderr)
 	case "otel":
 		return cmdOtel(r, args[1:], stdout, stderr)
 	case "goal":
