@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "defaultContextFiles": ["AGENTS.md"],
+  "agy": {
+    "binary": "agy",
+    "defaultModel": "gemini-2.5-flash",
+    "timeoutSeconds": 180,
+    "extraArgs": []
+  },
+  "codex": {
+    "binary": "codex",
+    "defaultModel": "gpt-5.4-mini",
+    "defaultEffort": "medium",
+    "profile": "",
+    "sandbox": "read-only",
+    "execSandbox": "workspace-write",
+    "enableHooks": true,
+    "bypassHookTrust": true,
+    "timeoutSeconds": 300,
+    "extraArgs": []
+  },
+  "localRouter": {
+    "mode": "local",
+    "localEndpoint": "http://127.0.0.1:8080/v1",
+    "localModel": "deepseek-v4.1-flash",
+    "agyModel": "gemini-2.5-flash",
+    "codexModel": "gpt-5.4-mini",
+    "codexEffort": "low"
+  }
+}

@@ -19,3 +19,5 @@ go/bin/
 *.test
 go/**/coverage.out
 .factory-test-*
+
+.pi/cli-bridges.local.json
