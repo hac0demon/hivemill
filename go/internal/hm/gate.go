@@ -905,6 +905,7 @@ func (r *Runner) Gate(run *Run) *GateRecord {
 	if lost {
 		rec.Undecided, rec.Problems = true, []string{"machine: ssh to " + run.Machine + " failed during the checks; the gate is not decided"}
 	}
+	r.haftGate(rec, run.Task)
 	b, _ = json.MarshalIndent(rec, "", " ")
 	_ = os.WriteFile(filepath.Join(logdir, "gate.json"), b, 0o600)
 	return rec

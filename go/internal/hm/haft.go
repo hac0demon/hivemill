@@ -112,6 +112,20 @@ func haftFindingLine(v any) string {
 	return strings.Join(parts, "; ")
 }
 
+// haftGate adds the governance findings that name the task to the gate record: a stale, drifted, unassessed or
+// coverage finding about this task blocks the gate, while a missing haft only notes that it was not checked.
+func (r *Runner) haftGate(rec *GateRecord, task string) {
+	probs, err := r.haftCheckProblems(task)
+	if err != nil {
+		rec.Checks["haft"] = "not checked: " + err.Error()
+		return
+	}
+	rec.Checks["haft"] = fmt.Sprintf("%d governance finding(s) for %s", len(probs), task)
+	for _, p := range probs {
+		rec.Problems = append(rec.Problems, "haft: "+p)
+	}
+}
+
 // haftPacketSection is the judge packet's decision section: the task's governing decisions plus the
 // governance findings that name it, so the judge sees which important decisions a human still has to bind.
 func (r *Runner) haftPacketSection(task string) string {

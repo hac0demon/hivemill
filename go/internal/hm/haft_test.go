@@ -70,6 +70,29 @@ func TestHaftPacketSectionWhenHaftIsUnavailable(t *testing.T) {
 	}
 }
 
+func TestHaftGateBlocksOnlyTaskFindings(t *testing.T) {
+	r, _, _ := haftTestRunner(t, map[string]string{"check": haftCheckJSON}, 0)
+	rec := &GateRecord{Checks: map[string]string{}}
+	r.haftGate(rec, "T-0001")
+	if len(rec.Problems) != 1 || !strings.HasPrefix(rec.Problems[0], "haft: unassessed:") || !strings.Contains(rec.Problems[0], "dec-3") {
+		t.Fatalf("gate problems = %v", rec.Problems)
+	}
+	if !strings.Contains(rec.Checks["haft"], "1 governance finding") {
+		t.Fatalf("gate check note = %q", rec.Checks["haft"])
+	}
+	other := &GateRecord{Checks: map[string]string{}}
+	r.haftGate(other, "T-9999")
+	if len(other.Problems) != 0 {
+		t.Fatalf("another task's finding blocked the gate: %v", other.Problems)
+	}
+	miss, _, _ := haftTestRunner(t, map[string]string{"check": "haft: not a haft project"}, 1)
+	norec := &GateRecord{Checks: map[string]string{}}
+	miss.haftGate(norec, "T-0001")
+	if len(norec.Problems) != 0 || !strings.Contains(norec.Checks["haft"], "not checked") {
+		t.Fatalf("missing haft should only note it: %v %q", norec.Problems, norec.Checks["haft"])
+	}
+}
+
 func TestJudgePacketCarriesHaftDecisions(t *testing.T) {
 	r, s, home := haftTestRunner(t, map[string]string{"decision": haftGoverningJSON, "check": haftCheckJSON}, 0)
 	for _, q := range []string{
