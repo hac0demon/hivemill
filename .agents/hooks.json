@@ -1,0 +1,16 @@
+{
+  "hivemill-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "role=\"${HIVEMILL_AGY_ROLE:-${FACTORY_ROLE:-}}\"; if [ -z \"$role\" ] && [ -n \"${FACTORY_AGENT:-}\" ] && [ \"$FACTORY_AGENT\" != \"owner\" ]; then role=coder; fi; if [ -z \"$role\" ]; then printf '{\"decision\":\"allow\"}\\n'; exit 0; fi; home=\"${FACTORY_HOME:-$(pwd)}\"; bin=\"$(command -v hivemill 2>/dev/null || echo \"$HOME/.local/bin/hivemill\")\"; \"$bin\" guard --home \"$home\" --agy-adapter --role \"$role\" || printf '{\"decision\":\"deny\",\"reason\":\"hivemill guard unavailable\"}\\n'",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

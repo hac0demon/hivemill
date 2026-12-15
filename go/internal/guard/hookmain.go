@@ -33,13 +33,15 @@ func HookMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (code in
 	}()
 	// The installed shim prefixes --py-hook before the requested mode. Keep
 	// the path in the mode's arguments so Cursor forwards it to its inner guard.
-	if len(args) >= 3 && args[0] == "--py-hook" && (args[2] == "--cursor-adapter" || args[2] == "--boss-inbox") {
+	if len(args) >= 3 && args[0] == "--py-hook" && (args[2] == "--cursor-adapter" || args[2] == "--agy-adapter" || args[2] == "--boss-inbox") {
 		args = append([]string{args[2], args[0], args[1]}, args[3:]...)
 	}
 	if len(args) > 0 {
 		switch args[0] {
 		case "--cursor-adapter":
 			return CursorAdapter(args[1:], stdin, stdout, stderr, inProcessGuard)
+		case "--agy-adapter":
+			return AgyAdapter(args[1:], stdin, stdout, stderr, inProcessGuard)
 		case "--boss-inbox":
 			return BossInbox(stdin, stdout, ExecInbox)
 		}
@@ -106,6 +108,9 @@ func dispatch(tool string, data map[string]any, role string, hq bool, stderr io.
 			return finish(code, msg)(stderr)
 		}
 		return 0
+	case !hq && role != "" && tool == "apply_patch":
+		code, msg := checkApplyPatchLiveHome(data)
+		return finish(code, msg)(stderr)
 	case tool != "Bash":
 		return 0
 	}

@@ -67,8 +67,8 @@ func modeAt(args []string) int {
 func misplacedMode(args []string) bool {
 	at := modeAt(args)
 	for i, a := range args {
-		if strings.HasPrefix(a, "--cursor-adapter") || strings.HasPrefix(a, "--boss-inbox") {
-			if i != at || (a != "--cursor-adapter" && a != "--boss-inbox") {
+		if strings.HasPrefix(a, "--cursor-adapter") || strings.HasPrefix(a, "--agy-adapter") || strings.HasPrefix(a, "--boss-inbox") {
+			if i != at || (a != "--cursor-adapter" && a != "--agy-adapter" && a != "--boss-inbox") {
 				return true
 			}
 		}
@@ -88,15 +88,35 @@ func cursorPayload(raw []byte) bool {
 	return !tool && command
 }
 
-// hookMain runs the guard, blocking a call whose mode flag HookMain would not read, or a Cursor payload in Claude hook
+// agyPayload is true for an Antigravity hook payload (a JSON object with toolCall and no tool_name).
+func agyPayload(raw []byte) bool {
+	var data map[string]any
+	if json.Unmarshal(raw, &data) != nil {
+		return false
+	}
+	_, tool := data["tool_name"]
+	_, tc := data["toolCall"]
+	return !tool && tc
+}
+
+// hookMain runs the guard, blocking a call whose mode flag HookMain would not read, or a Cursor/Antigravity payload in Claude hook
 // mode.
 func hookMain(args []string, raw []byte, stdout, stderr io.Writer) int {
 	if misplacedMode(args) {
-		fmt.Fprintln(stderr, "hivemill guard: blocked: --cursor-adapter and --boss-inbox go first, right after --home DIR")
+		fmt.Fprintln(stderr, "hivemill guard: blocked: --cursor-adapter, --agy-adapter and --boss-inbox go first, right after --home DIR")
 		return 2
 	}
-	if at := modeAt(args); (len(args) <= at || args[at] != "--cursor-adapter") && cursorPayload(raw) {
+	at := modeAt(args)
+	mode := ""
+	if len(args) > at {
+		mode = args[at]
+	}
+	if mode != "--cursor-adapter" && cursorPayload(raw) {
 		fmt.Fprintln(stderr, "hivemill guard: blocked: a Cursor payload (command, no tool_name) needs --cursor-adapter --event EVENT")
+		return 2
+	}
+	if mode != "--agy-adapter" && agyPayload(raw) {
+		fmt.Fprintln(stderr, "hivemill guard: blocked: an Antigravity payload (toolCall, no tool_name) needs --agy-adapter")
 		return 2
 	}
 	return guard.HookMain(args, bytes.NewReader(raw), stdout, stderr)

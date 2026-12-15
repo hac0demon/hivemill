@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "role=\"${HIVEMILL_AGY_ROLE:-${FACTORY_ROLE:-}}\"; if [ -z \"$role\" ] && [ -n \"${FACTORY_AGENT:-}\" ] && [ \"$FACTORY_AGENT\" != \"owner\" ]; then role=coder; fi; if [ -z \"$role\" ]; then exit 0; fi; home=\"${FACTORY_HOME:-$(pwd)}\"; bin=\"$(command -v hivemill 2>/dev/null || echo \"$HOME/.local/bin/hivemill\")\"; \"$bin\" guard --home \"$home\" --role \"$role\"",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}
