@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1204,16 +1205,33 @@ func (r *Runner) GateHook(in io.Reader, out io.Writer) error {
 	return r.blockGate(run, rec, h.SessionID, out)
 }
 
+var gateCriterionRe = regexp.MustCompile(`^(?:spec defect: )?criterion (\d+) `)
+
+// gateProblemKey normalizes a gate block to the criteria it names. A spec-defect classification that flips
+// (for example when the base checkout an earlier gate removed is gone) is the same block, not progress.
+func gateProblemKey(problems []string) string {
+	out := make([]string, 0, len(problems))
+	for _, p := range problems {
+		if m := gateCriterionRe.FindStringSubmatch(p); m != nil {
+			out = append(out, "criterion "+m[1])
+			continue
+		}
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return strings.Join(out, "\n")
+}
+
 // blockGate counts a gate with problems against the caps and, below them, keeps the session going with the problems.
 func (r *Runner) blockGate(run *Run, rec *GateRecord, sid string, out io.Writer) error {
 	// A block counts toward the cap only when it repeats the last block's problems: a session that fixes one problem and
 	// stops again (T-1858 fixed three PR-body problems in 35 s) is making progress. BlockStops bounds a loop anyway.
-	probs := strings.Join(rec.Problems, "\n")
+	key := gateProblemKey(rec.Problems)
 	run.BlockStops++
-	if probs == run.LastBlock || run.BlockStops > 3*cfgInt(r.Store, "gate_max_blocks") || run.GateBlocks == 0 {
+	if key == run.LastBlock || run.BlockStops > 3*cfgInt(r.Store, "gate_max_blocks") || run.GateBlocks == 0 {
 		run.GateBlocks++
 	}
-	run.LastBlock, run.BlockHead = probs, rec.Head
+	run.LastBlock, run.BlockHead = key, rec.Head
 	for _, x := range rec.Reruns {
 		if why := rec.SpecDefects[x.ID]; why != "" {
 			run.SpecDefect = fmt.Sprintf("%s criterion %d: %s", specDefect, x.ID, why)
