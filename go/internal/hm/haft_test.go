@@ -1,0 +1,97 @@
+package hm
+
+import (
+	"io"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func haftTestRunner(t *testing.T, haftOut map[string]string, haftRC int) (*Runner, *SQLite, string) {
+	t.Helper()
+	home := t.TempDir()
+	s, err := CreateSQLite(filepath.Join(home, "factory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	sh := func(dir string, _ time.Duration, _ []string, argv ...string) (int, string) {
+		if len(argv) < 2 || argv[0] != haftBin() {
+			return 0, ""
+		}
+		if out, ok := haftOut[argv[1]]; ok {
+			return haftRC, out
+		}
+		return haftRC, ""
+	}
+	return &Runner{Env: Env{Home: home, UserHome: t.TempDir()}, Store: s, Out: io.Discard, Tools: Tools{Sh: sh}}, s, home
+}
+
+const haftGoverningJSON = "{\"authority_frontier\":{\"current_decision_refs\":[{\"id\":\"dec-1\",\"status\":\"active\",\"title\":\"pick A\",\"subject\":\"T-0001\",\"valid_until\":\"2026-12-31\"},{\"id\":\"dec-2\",\"status\":\"active\",\"subject\":\"T-9999\"}]}}"
+
+const haftCheckJSON = "{\"stale\":[],\"drifted\":[],\"unassessed\":[{\"id\":\"dec-3\",\"message\":\"decision dec-3 has no subject\",\"ref\":\"T-0001\"}],\"coverage_gaps\":[],\"spec_health\":[{\"code\":\"spec_section_needs_baseline\",\"message\":\"ledger-wide\"}]}"
+
+func TestHaftDecisionsAndCheckScopeToTask(t *testing.T) {
+	r, _, _ := haftTestRunner(t, map[string]string{"decision": haftGoverningJSON, "check": haftCheckJSON}, 0)
+	decisions, err := r.haftDecisions("T-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decisions) != 1 || !strings.Contains(decisions[0], "dec-1") || !strings.Contains(decisions[0], "status=active") {
+		t.Fatalf("decisions = %v", decisions)
+	}
+	probs, err := r.haftCheckProblems("T-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probs) != 1 || !strings.HasPrefix(probs[0], "unassessed:") || !strings.Contains(probs[0], "dec-3") {
+		t.Fatalf("check problems = %v", probs)
+	}
+	if strings.Contains(strings.Join(probs, "\n"), "ledger-wide") {
+		t.Fatalf("ledger-wide spec_health leaked into the scoped gate: %v", probs)
+	}
+	section := r.haftPacketSection("T-0001")
+	for _, want := range []string{"## Decisions (haft)", "dec-1", "governance: unassessed", "dec-3"} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("packet section lacks %q:\n%s", want, section)
+		}
+	}
+	if strings.Contains(section, "dec-2") {
+		t.Fatalf("another task's decision leaked into the section:\n%s", section)
+	}
+}
+
+func TestHaftPacketSectionWhenHaftIsUnavailable(t *testing.T) {
+	r, _, _ := haftTestRunner(t, map[string]string{"decision": "haft: not a haft project", "check": "haft: not a haft project"}, 1)
+	section := r.haftPacketSection("T-0001")
+	if !strings.Contains(section, "haft unavailable") {
+		t.Fatalf("section should say haft is unavailable:\n%s", section)
+	}
+}
+
+func TestJudgePacketCarriesHaftDecisions(t *testing.T) {
+	r, s, home := haftTestRunner(t, map[string]string{"decision": haftGoverningJSON, "check": haftCheckJSON}, 0)
+	for _, q := range []string{
+		"INSERT INTO projects(id,name,repo_path,gh_repo,created) VALUES('p1','p1','" + home + "','o/r','2026-12-15T00:00:00Z')",
+		"INSERT INTO goals(id,project_id,title,status,created,updated) VALUES('G-001','p1','g','active','2026-12-15T00:00:00Z','2026-12-15T00:00:00Z')",
+		"INSERT INTO tasks(id,goal_id,title,spec,acceptance,status,created,updated) VALUES('T-0001','G-001','t','FILES: a.go','1. ok - cmd:true => exit 0','in_review','2026-12-15T00:00:00Z','2026-12-15T00:00:00Z')",
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Tools.Git = func(string, ...string) (int, string, string) { return 0, "", "" }
+	run := &Run{Task: "T-0001", Goal: "G-001", Project: "p1", Repo: "o/r", Base: "main", Worktree: home,
+		Branch: "factory/t-0001", Head: "abc1234", PRURL: "https://github.com/o/r/pull/1", State: Gated}
+	if err := s.PutRun(run); err != nil {
+		t.Fatal(err)
+	}
+	packet, err := r.Packet(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(packet, "## Decisions (haft)") || !strings.Contains(packet, "dec-1") {
+		t.Fatalf("judge packet lacks the haft decision section:\n%s", packet)
+	}
+}

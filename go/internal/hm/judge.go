@@ -230,6 +230,7 @@ func (r *Runner) Packet(run *Run) (string, error) {
 	if rc != 0 && run.cloned() {
 		return "", fmt.Errorf("git diff on %s: exit %d: %s", run.Machine, rc, firstLine(errs))
 	}
+	b.WriteString(r.haftPacketSection(t.ID))
 	b.WriteString("\n## Scope check (mechanical)\n")
 	b.WriteString(ScopeSection(DeclaredScope(t), strings.Fields(names)))
 	fmt.Fprintf(&b, "\n## Diff stat\n```\n%s\n```\n\n## Diff\n```diff\n%s\n```\n", strings.TrimSpace(stat), diff)
