@@ -112,6 +112,7 @@
     ],
     "allow": [
       "Bash(hivemill:*)",
+      "Bash(haft:*)",
       "Bash(hivemill pr create *)",
       "Bash(hivemill pr body *)",
       "Bash(hivemill pr ready)",

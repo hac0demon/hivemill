@@ -72,7 +72,8 @@
       "Bash(gh run list:*)",
       "Bash(gh run view:*)",
       "Read",
-      "Bash(hivemill wf *)"
+      "Bash(hivemill wf *)",
+      "Bash(haft *)"
     ]
   },
   "enabledPlugins": {

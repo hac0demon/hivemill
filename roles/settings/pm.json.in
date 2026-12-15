@@ -50,6 +50,7 @@
     ],
     "allow": [
       "Bash(hivemill:*)",
+      "Bash(haft:*)",
       "Bash(gh pr view:*)",
       "Bash(gh pr diff:*)",
       "Bash(gh pr checks:*)",

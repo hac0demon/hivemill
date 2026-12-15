@@ -80,7 +80,8 @@
       "Workflow(reviewer-skills:multi-angle-review)",
       "Bash(hivemill wf review *)",
       "Bash(hivemill wf tsr *)",
-      "Bash(hivemill inbox*)"
+      "Bash(hivemill inbox*)",
+      "Bash(haft *)"
     ]
   },
   "enabledPlugins": {

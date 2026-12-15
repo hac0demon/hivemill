@@ -133,6 +133,7 @@
       "Bash(hivemill goal tokens *)",
       "Bash(hivemill branches audit)",
       "Bash(hivemill branches audit *)",
+      "Bash(haft *)",
       "Bash(gh pr view:*)",
       "Bash(gh pr diff:*)",
       "Bash(gh pr checks:*)",
