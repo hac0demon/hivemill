@@ -1,0 +1,30 @@
+{
+  "name": "hivemill-pi-bridges",
+  "version": "0.1.0",
+  "description": "Hivemill bridge extensions (local router, codex, agy) for pi and oh-my-pi",
+  "keywords": [
+    "pi-package",
+    "oh-my-pi-package"
+  ],
+  "type": "module",
+  "pi": {
+    "extensions": [
+      "./extensions/local-router.ts",
+      "./extensions/codex.ts",
+      "./extensions/agy.ts",
+      "./extensions/agy-router.ts"
+    ]
+  },
+  "omp": {
+    "extensions": [
+      "./extensions/local-router.ts",
+      "./extensions/codex.ts",
+      "./extensions/agy.ts",
+      "./extensions/agy-router.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@mariozechner/pi-coding-agent": "*",
+    "@sinclair/typebox": "*"
+  }
+}
