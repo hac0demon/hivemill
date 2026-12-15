@@ -86,6 +86,43 @@ func TestRoutingSimpleModelAndRound2Escalation(t *testing.T) {
 	}
 }
 
+func TestInklingSimpleRouteDefaults(t *testing.T) {
+	home := t.TempDir()
+	s, err := CreateSQLite(filepath.Join(home, "factory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, c := range []struct{ key, want string }{
+		{"simple_model", "local/inkling-2-mini"},
+		{"simple_runtime", RuntimePi},
+		{"simple_effort", "low"},
+		{"simple_base_url", "http://127.0.0.1:8081/v1"},
+	} {
+		if got := s.Cfg(c.key); got != c.want {
+			t.Fatalf("%s = %q, want %q", c.key, got, c.want)
+		}
+	}
+	if err := s.SetCfg("simple_base_url", "ftp://x"); err == nil {
+		t.Fatal("simple_base_url accepted ftp://")
+	}
+	if err := s.SetCfg("simple_effort", "huge"); err == nil {
+		t.Fatal("simple_effort accepted huge")
+	}
+	r := &Runner{Env: Env{Home: home, UserHome: t.TempDir()}, Store: s, Out: io.Discard}
+	task := &Task{ID: "T-0001", Tier: "T1", Spec: "FILES: README.md", Acceptance: "1. works - cmd:true => exit 0"}
+	rt, model, effort, simple, risky, why, err := r.TaskRoute(task, 1, nil)
+	if err != nil || rt != RuntimePi || model != "local/inkling-2-mini" || effort != "low" || !simple || risky || why != "simple task" {
+		t.Fatalf("simple route: rt=%q model=%q effort=%q simple=%v risky=%v why=%q err=%v", rt, model, effort, simple, risky, why, err)
+	}
+	if base := r.localBaseURL(&Run{Simple: true}); base != "http://127.0.0.1:8081/v1" {
+		t.Fatalf("simple endpoint = %q", base)
+	}
+	if base := r.localBaseURL(&Run{}); base != "" {
+		t.Fatalf("cloud endpoint = %q, want empty", base)
+	}
+}
+
 func TestRenderAgyWorkspaceCreatesHooksAndExcludes(t *testing.T) {
 	home := t.TempDir()
 	wt := t.TempDir()

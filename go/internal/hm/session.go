@@ -106,6 +106,18 @@ type Launch struct {
 // StartSession renders the settings, writes the spawn script, starts the terminal, waits for the TUI and sends the
 // kickoff. It returns the session id given to claude with --session-id, so spend maps to the task from the first request.
 // run is nil for a session that belongs to no run (the planner): its events then carry no task.
+// localBaseURL is the endpoint a local model runs against: the simple endpoint for a Round-1 simple
+// route, the shared local endpoint otherwise.
+func (r *Runner) localBaseURL(run *Run) string {
+	base := strings.TrimSpace(r.Store.Cfg("local_base_url"))
+	if run != nil && run.Simple {
+		if sb := strings.TrimSpace(r.Store.Cfg("simple_base_url")); sb != "" {
+			base = sb
+		}
+	}
+	return base
+}
+
 func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 	if l.Name == BossName && l.Kickoff != "" {
 		return "", fmt.Errorf("%w: the boss gets no kickoff: only the owner types into it", ErrRefused)
@@ -212,7 +224,8 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 	}
 	env := sessionEnv(r.Env.UserHome, l.Name)
 	env["FACTORY_ROLE"], env["FACTORY_HOME"] = l.Role, h.Home
-	if base := strings.TrimSpace(r.Store.Cfg("local_base_url")); base != "" && IsLocalModel(rt, l.Model, base) {
+	base := r.localBaseURL(run)
+	if base != "" && IsLocalModel(rt, l.Model, base) {
 		if rt == RuntimeClaude {
 			env["ANTHROPIC_BASE_URL"] = base
 		} else {

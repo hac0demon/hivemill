@@ -36,9 +36,13 @@ func checkRoutingCfg(key, value string) error {
 		if value != "" {
 			return CheckRuntimeModel(RuntimeAgy, value)
 		}
-	case "local_base_url":
+	case "local_base_url", "simple_base_url":
 		if value != "" && !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
-			return fmt.Errorf("local_base_url %q refused: must start with http:// or https://", value)
+			return fmt.Errorf("%s %q refused: must start with http:// or https://", key, value)
+		}
+	case "simple_effort":
+		if value != "" && value != "low" && value != "medium" && value != "high" && value != "xhigh" && value != "max" {
+			return fmt.Errorf("simple_effort %q refused: use empty, low, medium, high, xhigh or max", value)
 		}
 	}
 	return nil
@@ -106,7 +110,11 @@ func (r *Runner) TaskRoute(t *Task, round int, changed []string) (rt, model, eff
 		if err := CheckRuntimeModel(srt, sm); err != nil {
 			return "", "", "", false, false, "", err
 		}
-		return srt, sm, eff, true, false, "simple task", nil
+		seff := strings.TrimSpace(r.Store.Cfg("simple_effort"))
+		if seff == "" {
+			seff = eff
+		}
+		return srt, sm, seff, true, false, "simple task", nil
 	}
 	m := strings.TrimSpace(r.Store.Cfg("model"))
 	if risky {

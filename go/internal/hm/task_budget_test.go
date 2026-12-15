@@ -14,6 +14,7 @@ import (
 func spentTasks(t *testing.T) (*Runner, *SQLite) {
 	t.Helper()
 	r, s := testRunner(t, "")
+	_ = s.SetCfg("simple_model", "") // budget tests assume the cloud route
 	if _, err := s.db.Exec(`INSERT INTO tasks(id,goal_id,title,spec,acceptance,status) VALUES('T-0002','G-001','other','spec','1. x - cmd:true => 0','in_progress')`); err != nil {
 		t.Fatal(err)
 	}

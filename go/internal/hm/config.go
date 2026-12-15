@@ -25,9 +25,11 @@ var Defaults = map[string]string{
 	"effort":            "medium",            // --effort of every session
 	"runtime":           "claude",            // task worker runtime: claude | pi | agy
 	"judge_runtime":     "claude",            // judge runtime: claude | agy | pi
-	"simple_model":      "",                  // optional Round-1 model for simple non-risky tasks; empty = off
-	"simple_runtime":    "",                  // optional runtime override when simple_model is chosen ("" = runtime)
-	"local_base_url":    "",                  // optional base URL for local/* models
+	"simple_model":      "local/inkling-2-mini", // Round-1 model for simple non-risky tasks; empty = off
+	"simple_runtime":    "pi",                   // runtime for the simple model ("" = runtime)
+	"simple_effort":     "low",                  // effort for the simple model, below the cloud effort
+	"local_base_url":    "",                     // optional base URL for local/* models
+	"simple_base_url":   "http://127.0.0.1:8081/v1", // Xolotl endpoint serving Inkling 2 mini
 	// required checks (required_checks.go)
 	"review_timeout_s":   "1800", // the project review command (review.go): seconds before it counts as an infrastructure failure
 	"build_slot_wrapper": "",     // bare command name on the machine's PATH (e.g. heavy) that required checks run through; empty = none

@@ -78,6 +78,7 @@ func TestUsageProbe(t *testing.T) {
 	MemAvailableMB = func() int { return 4096 }
 	t.Cleanup(func() { MemAvailableMB = oldMem })
 	r, s := testRunner(t, "")
+	_ = s.SetCfg("simple_model", "") // cloud defaults, no Round-1 simple route
 	_ = s.SetCfg("usage_require_5h", "off")
 	_, _ = s.db.Exec(`CREATE TABLE owner_alert_feed (id INTEGER PRIMARY KEY AUTOINCREMENT, org TEXT NOT NULL, kind TEXT NOT NULL,
 		ref TEXT NOT NULL, since TEXT NOT NULL, link TEXT NOT NULL, first_seen TEXT NOT NULL, closed TEXT, sent TEXT)`)
@@ -228,6 +229,7 @@ func TestUsageNewestAcrossMachines(t *testing.T) {
 
 func TestProbeRunsLocal(t *testing.T) {
 	r, s, calls := placementRunner(t, map[string]fakeWorker{"w1": {memMB: 9000, shared: true, coord: "c"}})
+	_ = s.SetCfg("simple_model", "") // the probe test routes through the cloud default
 	setupRoles(t, r)
 	withLocalMem(t, 8000)
 	_ = s.SetCfg("session_machines", "w1")
