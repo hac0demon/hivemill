@@ -93,6 +93,23 @@ func TestHaftGateBlocksOnlyTaskFindings(t *testing.T) {
 	}
 }
 
+func TestHaftPRBodyAppendsDecisionsOnce(t *testing.T) {
+	r, _, _ := haftTestRunner(t, map[string]string{"decision": haftGoverningJSON}, 0)
+	body := "## Summary\nchange\n"
+	got := r.haftPRBody(body, "T-0001")
+	for _, want := range []string{"<details>", "## Decisions (haft)", "dec-1", "</details>"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("PR body lacks %q:\n%s", want, got)
+		}
+	}
+	if again := r.haftPRBody(got, "T-0001"); again != got {
+		t.Fatalf("a second call appended the block again:\n%s", again)
+	}
+	if plain := r.haftPRBody(body, "T-7777"); plain != body {
+		t.Fatalf("a task without decisions changed the body:\n%s", plain)
+	}
+}
+
 func TestJudgePacketCarriesHaftDecisions(t *testing.T) {
 	r, s, home := haftTestRunner(t, map[string]string{"decision": haftGoverningJSON, "check": haftCheckJSON}, 0)
 	for _, q := range []string{

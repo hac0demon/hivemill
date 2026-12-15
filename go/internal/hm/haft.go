@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -32,10 +33,12 @@ func (r *Runner) haftJSON(args ...string) (map[string]any, error) {
 	return doc, nil
 }
 
-// haftTaskMention reports whether a projection entry names the task.
+// haftTaskMention reports whether a projection entry names the task: a token match, so T-0001 never
+// matches T-00010.
 func haftTaskMention(v any, task string) bool {
 	b, _ := json.Marshal(v)
-	return strings.Contains(string(b), task)
+	re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9])` + regexp.QuoteMeta(task) + `([^A-Za-z0-9]|$)`)
+	return re.Match(b)
 }
 
 // haftDecisions is the current governing decisions that name the task, from haft decision governing-set.
@@ -110,6 +113,28 @@ func haftFindingLine(v any) string {
 		return truncate(string(b), 200)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// haftPRBody appends the task's haft decisions as a <details> block so the PR records the FPF decision behind
+// the change. The template's required headings and outside-details word budget are unaffected.
+func (r *Runner) haftPRBody(body, task string) string {
+	if strings.Contains(body, "## Decisions (haft)") {
+		return body
+	}
+	decisions, err := r.haftDecisions(task)
+	if err != nil || len(decisions) == 0 {
+		return body
+	}
+	var b strings.Builder
+	b.WriteString("<details>\n<summary>Decisions (haft)</summary>\n\n## Decisions (haft)\n")
+	for _, d := range decisions {
+		fmt.Fprintf(&b, "- %s\n", d)
+	}
+	b.WriteString("\nBound decisions are the operator's; proposed ones stay for review.\n</details>\n")
+	if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+	return body + "\n" + b.String()
 }
 
 // haftGate adds the governance findings that name the task to the gate record: a stale, drifted, unassessed or

@@ -117,6 +117,7 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		body = r.haftPRBody(body, tid)
 		public, err := r.publicTextRepo(repo)
 		if err != nil {
 			return "", fmt.Errorf("%w: pr create refused (public text): %v", ErrRefused, err)
@@ -155,6 +156,7 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 		if strings.TrimSpace(body) == "" {
 			return "", fmt.Errorf("%w: `hivemill pr body` needs the whole new body on stdin (--body - with a heredoc)", ErrUsage)
 		}
+		body = r.haftPRBody(body, tid)
 		public, err := r.publicTextRepo(repo)
 		if err != nil {
 			return "", fmt.Errorf("%w: pr body refused (public text): %v", ErrRefused, err)
