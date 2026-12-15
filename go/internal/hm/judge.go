@@ -13,6 +13,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Verdict is the judge's decision (docs/schemas/judge-verdict.schema.json).
@@ -339,7 +340,11 @@ func (r *Runner) StartJudge(run *Run) error {
 		return fmt.Errorf("git diff on %s: exit %d: %s", run.Machine, rc, firstLine(errs))
 	}
 	risky, why := r.JudgeRisk(t, strings.Fields(names), run.Tier)
-	model, effort, err := r.ModelFor(risky)
+	jrt := strings.TrimSpace(r.Store.Cfg("judge_runtime"))
+	if jrt == "" {
+		jrt = RuntimeClaude
+	}
+	model, effort, err := r.JudgeModelFor(jrt, risky)
 	if err != nil {
 		return err
 	}
@@ -347,6 +352,9 @@ func (r *Runner) StartJudge(run *Run) error {
 	run.JudgeHead, run.JudgeBlocks, run.State = run.Head, 0, Judging
 	kick := fmt.Sprintf("You are `%s`, the factory task-judge. Judge %s (%s). Read the judge packet %s in your cwd, then answer "+
 		"with the verdict JSON block.", name, run.Task, run.PRURL, rel)
+	if jrt == RuntimeAgy || jrt == RuntimePi || jrt == RuntimeCodex {
+		return r.runHeadlessJudge(run, jrt, name, model, effort, rel, packet, risky, why)
+	}
 	_, err = r.StartSession(run, Launch{Role: "task-judge", Name: name, Cwd: run.Worktree, Model: model, Effort: effort,
 		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", "task-judge.md"), Kickoff: kick,
 		Env: judgeEnv(run), Machine: at.machine}) // the judge stays here, except for a worktree that is only on a clone-mode machine
@@ -355,6 +363,79 @@ func (r *Runner) StartJudge(run *Run) error {
 		r.printf("JUDGE %s: %s (%s, effort %s%s)\n", run.Task, name, model, effort, riskNote(risky, why))
 	}
 	return err
+}
+
+func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packet string, risky bool, why string) error {
+	r.recordPrompt(run, "judge", "judge", packet)
+	r.printf("JUDGE %s: %s (%s %s, effort %s%s)\n", run.Task, name, jrt, model, effort, riskNote(risky, why))
+
+	prompt := fmt.Sprintf("You are `%s`, the factory task-judge. Judge %s (%s). Read the judge packet %s in your cwd, then answer "+
+		"with one fenced JSON block:\n%s", name, run.Task, run.PRURL, rel, verdictShape)
+	var v *Verdict
+	var lastErr error
+	for attempt := 1; attempt <= 2; attempt++ {
+		p := prompt
+		if attempt == 2 && lastErr != nil {
+			p = fmt.Sprintf("%s\n\nYour previous answer was invalid: %s.\nEnd with one fenced JSON block: %s", prompt, lastErr.Error(), verdictShape)
+		}
+		var argv []string
+		switch jrt {
+		case RuntimeAgy:
+			argv = []string{"agy", "-p", p, "--model", AgyModelID(model, effort), "--effort", effort, "--mode", "plan", "--sandbox", "--output-format", "json"}
+		case RuntimeCodex:
+			argv = []string{"codex", "exec", "-s", "read-only", "--approve-for-me", "--enable", "hooks", "--dangerously-bypass-hook-trust"}
+			if m := CodexModelArg(model); m != "" {
+				argv = append(argv, "-m", m)
+			}
+			if eff := CodexEffort(effort); eff != "" {
+				argv = append(argv, "-c", fmt.Sprintf(`model_reasoning_effort=%q`, eff))
+			}
+			argv = append(argv, p)
+		default:
+			argv = []string{"pi", "-p", p, "--model", strings.TrimPrefix(model, "local/")}
+		}
+		var envSlice []string
+		for k, val := range judgeEnv(run) {
+			envSlice = append(envSlice, k+"="+val)
+		}
+		rc, out := r.Tools.Sh(run.Worktree, 10*time.Minute, envSlice, argv...)
+		if rc != 0 {
+			lastErr = fmt.Errorf("%s exited %d: %s", jrt, rc, firstLine(out))
+			continue
+		}
+		text := unwrapHeadlessText(out)
+		parsed, perr := ParseVerdict(text)
+		if perr == nil && parsed.Verdict == VerdictMerge {
+			perr = r.mergeChangeCheck(run, parsed)
+		}
+		if perr == nil {
+			v = parsed
+			break
+		}
+		lastErr = perr
+	}
+	if v == nil {
+		msg := "no valid verdict"
+		if lastErr != nil {
+			msg = lastErr.Error()
+		}
+		v = &Verdict{Verdict: VerdictReject, Reasons: []string{"judge gave no valid verdict (" + msg + ")"}, Invalid: true, Changes: []Change{}}
+	}
+	sid := uuid4()
+	_ = r.Store.AddSession(Session{SID: sid, Task: run.Task, Role: "judge", Agent: name, Model: model, Effort: effort, Started: nowISO()})
+	return r.RecordVerdict(run, v, sid, name)
+}
+
+func unwrapHeadlessText(raw string) string {
+	var doc map[string]any
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &doc) == nil {
+		for _, k := range []string{"response", "result", "text", "content", "output"} {
+			if s, ok := doc[k].(string); ok && strings.TrimSpace(s) != "" {
+				return s
+			}
+		}
+	}
+	return raw
 }
 
 // LastAssistantText is the judge's final message: from the hook input, else from the transcript.

@@ -47,6 +47,8 @@ type Run struct {
 	JudgeBlocks, Refreshes, RerunFailures, NotRunReturns      int
 	Risky                                                     bool
 	RiskWhy, Model, Effort, Tier                              string
+	Runtime                                                   string `json:",omitempty"`
+	Simple                                                    bool   `json:",omitempty"`
 	Head, JudgeHead, PRURL, MergeSHA, MergeHold               string
 	Dispatched, Gated, Merged, Ended                          string
 	Outcome, FailReason, Kind, RevertedBy, GoalCheck          string
@@ -544,10 +546,24 @@ func (s *SQLite) SetCfg(key, value string) error {
 	} else if _, ok := Defaults[key]; !ok && !machineLabelCfg(key) {
 		return fmt.Errorf("unknown key %s; known: %s", key, strings.Join(DefaultKeys(), ", "))
 	}
-	if key == "model" || key == "risk_model" || key == "planner_model" || key == "boss_model" {
+	if key == "model" || key == "risk_model" {
+		rt := strings.TrimSpace(s.Cfg("runtime"))
+		jrt := strings.TrimSpace(s.Cfg("judge_runtime"))
+		if (rt != "" && rt != RuntimeClaude) || (jrt != "" && jrt != RuntimeClaude) {
+			if err := CheckRuntimeModel(RuntimeAgy, value); err != nil {
+				return err
+			}
+		} else if err := CheckModel(value); err != nil {
+			return err
+		}
+	}
+	if key == "planner_model" || key == "boss_model" {
 		if err := CheckModel(value); err != nil {
 			return err
 		}
+	}
+	if err := checkRoutingCfg(key, value); err != nil {
+		return err
 	}
 	if err := checkDailyUsageCfg(key, value); err != nil {
 		return err

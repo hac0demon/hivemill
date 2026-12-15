@@ -94,6 +94,7 @@ const SessionPermissionMode = "auto"
 // Launch is one interactive Claude Code session started in an hc terminal (never `claude -p`).
 type Launch struct {
 	Role, Name, Cwd, Model, Effort, PromptFile, Kickoff string
+	Runtime                                             string // claude (default) | pi | agy
 	Resume                                              string // a session id: relaunch it with `claude --resume`
 	Env                                                 map[string]string
 	// SessRole is the hm_sessions role (default task, or judge for task-judge); Task is the hm_sessions task when the
@@ -146,18 +147,78 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 	if err := files.write(sysprompt, pb, 0o600); err != nil {
 		return "", err
 	}
+	rt := l.Runtime
+	if rt == "" {
+		rt = RuntimeClaude
+	}
 	sid := uuid4()
-	args := []string{"--model", l.Model, "--effort", l.Effort, "--permission-mode", SessionPermissionMode, "--settings", settings,
-		"--append-system-prompt-file", sysprompt, "--add-dir", h.Home, "-n", l.Name,
-		"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`}
-	if l.Resume != "" {
-		sid = l.Resume // --resume keeps the session id; the SessionStart hook records any new one
-		args = append(args, "--resume", l.Resume, "--system-prompt-snapshot", "off")
-	} else {
-		args = append(args, "--session-id", sid)
+	var binName string
+	var args []string
+	switch rt {
+	case RuntimePi:
+		binName = "pi"
+		if !remote {
+			_ = RenderAgyWorkspace(h, l.Role, l.Cwd, string(pb))
+		}
+		args = []string{"--model", strings.TrimPrefix(l.Model, "local/"), "--append-system-prompt", sysprompt}
+		if l.Resume != "" {
+			sid = l.Resume
+			args = append(args, "--continue")
+		}
+	case RuntimeAgy:
+		binName = "agy"
+		if !remote {
+			if err := RenderAgyWorkspace(h, l.Role, l.Cwd, string(pb)); err != nil {
+				return "", err
+			}
+		}
+		args = []string{"--model", AgyModelID(l.Model, l.Effort), "--effort", l.Effort, "--mode", "auto", "--add-dir", h.Home}
+		if l.Resume != "" {
+			sid = l.Resume
+			args = append(args, "--conversation", l.Resume)
+		}
+	case RuntimeCodex:
+		binName = "codex"
+		if !remote {
+			if err := RenderCodexWorkspace(h, l.Role, l.Cwd, string(pb)); err != nil {
+				return "", err
+			}
+		}
+		if l.Resume != "" {
+			sid = l.Resume
+			// codex exec resume does not accept -s, --approve-for-me, -p, or --add-dir.
+			args = []string{"exec", "resume", l.Resume}
+		} else {
+			args = []string{"exec", "-s", "workspace-write", "--approve-for-me", "--add-dir", h.Home}
+		}
+		if m := CodexModelArg(l.Model); m != "" {
+			args = append(args, "-m", m)
+		}
+		if eff := CodexEffort(l.Effort); eff != "" {
+			args = append(args, "-c", fmt.Sprintf(`model_reasoning_effort=%q`, eff))
+		}
+		args = append(args, "--enable", "hooks", "--dangerously-bypass-hook-trust")
+	default:
+		binName = "claude"
+		args = []string{"--model", strings.TrimPrefix(l.Model, "local/"), "--effort", l.Effort, "--permission-mode", SessionPermissionMode, "--settings", settings,
+			"--append-system-prompt-file", sysprompt, "--add-dir", h.Home, "-n", l.Name,
+			"--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`}
+		if l.Resume != "" {
+			sid = l.Resume // --resume keeps the session id; the SessionStart hook records any new one
+			args = append(args, "--resume", l.Resume, "--system-prompt-snapshot", "off")
+		} else {
+			args = append(args, "--session-id", sid)
+		}
 	}
 	env := sessionEnv(r.Env.UserHome, l.Name)
 	env["FACTORY_ROLE"], env["FACTORY_HOME"] = l.Role, h.Home
+	if base := strings.TrimSpace(r.Store.Cfg("local_base_url")); base != "" && IsLocalModel(rt, l.Model, base) {
+		if rt == RuntimeClaude {
+			env["ANTHROPIC_BASE_URL"] = base
+		} else {
+			env["HIVEMILL_LOCAL_BASE_URL"] = base
+		}
+	}
 	if err := prepareSessionDirs(env, l.Machine); err != nil { // before the l.Env overrides: they still apply
 		return "", err
 	}
@@ -214,7 +275,7 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 		}
 		argv = append(argv, bin, "worker-credential", "session", policy)
 	}
-	argv = append(argv, "claude")
+	argv = append(argv, binName)
 	argv = append(argv, args...)
 	script := filepath.Join(dir, l.Name+".sh")
 	quoted := make([]string, len(argv))
@@ -225,7 +286,7 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 		return "", err
 	}
 	spawnArgs, _ := json.Marshal(map[string]string{"role": l.Role, "lane": "option-b", "host_backend": "hc", "model": l.Model,
-		"effort": l.Effort, "runtime": "claude", "cwd": l.Cwd})
+		"effort": l.Effort, "runtime": rt, "cwd": l.Cwd})
 	if err := r.Store.AgentLive(l.Name, l.Role, task, goal, "", l.Model, sid, l.Cwd, string(spawnArgs)); err != nil {
 		return "", err
 	}
@@ -267,7 +328,7 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 	if wait == 0 {
 		wait = 90 * time.Second
 	}
-	if err := r.waitReady(l.Name, wait); err != nil {
+	if err := r.waitReadyFor(l.Name, rt, wait); err != nil {
 		r.Close(l.Name) // never answer the prompt: the owner trusts the folder, then the run is retried
 		return "", err
 	}
@@ -300,6 +361,10 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 // A session that shows Claude Code's workspace trust prompt is an error at once (StuckAtTrust): it would wait there
 // forever, and the runner never answers that prompt.
 func (r *Runner) waitReady(name string, max time.Duration) error {
+	return r.waitReadyFor(name, RuntimeClaude, max)
+}
+
+func (r *Runner) waitReadyFor(name, rt string, max time.Duration) error {
 	deadline := time.Now().Add(max)
 	for time.Now().Before(deadline) {
 		if err := r.stuckAtTrust(name); err != nil {
@@ -307,7 +372,7 @@ func (r *Runner) waitReady(name string, max time.Duration) error {
 		}
 		list, ok := Terminals(r.Tools)
 		for _, t := range list {
-			if ok && t.Name == name && t.Agent == "claude-code" && (t.Status == "idle" || t.Status == "done") {
+			if ok && t.Name == name && (rt != RuntimeClaude || t.Agent == "claude-code") && (t.Status == "idle" || t.Status == "done" || (rt != RuntimeClaude && t.State == "live")) {
 				return r.stuckAtTrust(name) // the prompt can show while the agent reads as idle
 			}
 		}

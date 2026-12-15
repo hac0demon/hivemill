@@ -350,8 +350,15 @@ func (r *Runner) Start(id string) error {
 	if r.ProjectDraining(t.Project) {
 		return fmt.Errorf("%w: project %s is in drain mode (`hivemill resume --project %s` lifts it)", ErrRefused, t.Project, t.Project)
 	}
+	if t.RepoPath == "" || t.GHRepo == "" {
+		return fmt.Errorf("%w: %s: its project has no repo_path or gh_repo", ErrRefused, id)
+	}
+	rt, model, effort, simple, risky, why, err := r.TaskRoute(t, 1, nil)
+	if err != nil {
+		return err
+	}
 	caps := r.ReadCaps(time.Now())
-	if why := caps.DispatchBlock(r.Store, t.Project); why != "" {
+	if why := caps.DispatchBlockForRuntime(r.Store, t.Project, rt, model); why != "" {
 		r.budgetEvent(why)
 		r.usageAlert(caps, why)
 		return fmt.Errorf("%w: %s", ErrRefused, why)
@@ -364,14 +371,6 @@ func (r *Runner) Start(id string) error {
 	}
 	if live, _ := r.Store.OldPipelineLive(id); len(live) > 0 {
 		return fmt.Errorf("%w: %s has live agents of the old pipeline (%s); stop them first", ErrRefused, id, strings.Join(live, ", "))
-	}
-	if t.RepoPath == "" || t.GHRepo == "" {
-		return fmt.Errorf("%w: %s: its project has no repo_path or gh_repo", ErrRefused, id)
-	}
-	risky, why := r.CoderRisk(t, nil)
-	model, effort, err := r.ModelFor(risky)
-	if err != nil {
-		return err
 	}
 	branch, err := r.startBranch(t)
 	if err != nil {
@@ -460,7 +459,7 @@ func (r *Runner) Start(id string) error {
 	name := "claude-coder-" + strings.ToLower(id) + "-a7"
 	run := &Run{Task: id, Goal: t.Goal, Project: t.Project, Repo: t.GHRepo, Base: t.Base, Worktree: wt, Branch: branch, Agent: name,
 		Continues: r.continuesFrom(id, branch),
-		State:     Working, Round: 1, Risky: risky, RiskWhy: why, Model: model, Effort: effort, Dispatched: nowISO(), RoundStart: nowISO(),
+		State:     Working, Round: 1, Risky: risky, RiskWhy: why, Model: model, Effort: effort, Runtime: rt, Simple: simple, Dispatched: nowISO(), RoundStart: nowISO(),
 		Criteria: len(Criteria(t.Acceptance)), CINone: ciNone, Machine: pl.Machine, WorkflowAgents: workflowAgents(r.Store, t),
 		Mirror: mirror, RemoteHome: remoteHome}
 	if retry {
@@ -513,7 +512,11 @@ func (r *Runner) Start(id string) error {
 			kick = retryBrief(m.N+1, old, branch, pr, m.Note) + kick
 		}
 	}
-	if err := r.launchTask(run, r.goalPrompt(Harness, run, t, kick)); err != nil {
+	prompt := kick
+	if rt == "" || rt == RuntimeClaude {
+		prompt = r.goalPrompt(Harness, run, t, kick)
+	}
+	if err := r.launchTask(run, prompt); err != nil {
 		return err
 	}
 	r.printf("RUN %s: %s (%s, effort %s%s) in %s on %s\n", id, name, model, effort, riskNote(risky, why), run.Worktree,
@@ -579,7 +582,7 @@ func (r *Runner) launchTask(run *Run, kickoff string) error {
 		}
 		_ = touchGroups(file) // never truncated: groups of an earlier round not reaped yet stay
 	}
-	_, err := r.StartSession(run, Launch{Role: "task", Name: name, Cwd: wt, Model: model, Effort: effort,
+	_, err := r.StartSession(run, Launch{Role: "task", Name: name, Cwd: wt, Model: model, Effort: effort, Runtime: run.Runtime,
 		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", "task.md"), Kickoff: kickoff, Env: env, Machine: run.Machine})
 	if err != nil {
 		if !r.requeueUnchecked(run, err, "") {
@@ -834,6 +837,19 @@ func (r *Runner) resumeAs(run *Run, kind, text string) {
 	}
 	_ = r.Store.TaskStatus(run.Task, "in_progress", "")
 	text += r.writeStatus(run, "", nil)
+	if run.Simple && run.Round >= 2 {
+		if t, err := r.Store.Task(run.Task); err == nil {
+			if rt, model, effort, _, risky, why, err := r.TaskRoute(t, run.Round, nil); err == nil && (rt != run.Runtime || model != run.Model) {
+				r.Close(run.Agent)
+				run.Runtime, run.Model, run.Effort, run.Simple, run.Risky, run.RiskWhy = rt, model, effort, false, risky, why
+				if err := r.launchTask(run, text); err != nil {
+					return
+				}
+				_ = r.Store.Event(r.actor(), "task", run.Task, "run-escalate", map[string]any{"runtime": rt, "model": model, "round": run.Round})
+				return
+			}
+		}
+	}
 	send := r.Prompt
 	list, listed := Terminals(r.Tools)
 	relaunch := listed && !alive(list, true, run.Agent) && !(run.Machine != "" && machineDown(r.Tools, run.Machine)) &&

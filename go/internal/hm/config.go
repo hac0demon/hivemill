@@ -23,12 +23,21 @@ var Defaults = map[string]string{
 	"risk_model":        "claude-opus-5-5",   // when a declared-scope or changed file is a sensitive path; and for the judge of a T3 task
 	"risk_model_tier":   "judge",             // judge: tier T3 alone picks risk_model for the judge only; all: for the task session too
 	"effort":            "medium",            // --effort of every session
+	"runtime":           "claude",            // task worker runtime: claude | pi | agy
+	"judge_runtime":     "claude",            // judge runtime: claude | agy | pi
+	"simple_model":      "",                  // optional Round-1 model for simple non-risky tasks; empty = off
+	"simple_runtime":    "",                  // optional runtime override when simple_model is chosen ("" = runtime)
+	"local_base_url":    "",                  // optional base URL for local/* models
 	// required checks (required_checks.go)
 	"review_timeout_s":   "1800", // the project review command (review.go): seconds before it counts as an infrastructure failure
 	"build_slot_wrapper": "",     // bare command name on the machine's PATH (e.g. heavy) that required checks run through; empty = none
 	// dynamic workflows (workflow.go): which task sessions get the owner's request to use the Workflow tool
 	"task_workflows":       "large", // off | large (4+ criteria, 6+ scope paths or T3) | all
 	"task_workflow_agents": "6",     // at most this many agents per workflow, as the request says
+	// story workflow engine (go/internal/workflow)
+	"workflow_engine":           "off",    // on | off
+	"workflow_ci":               "github", // github | local | none
+	"workflow_reviewer_session": "fresh",  // fresh | keep
 	// /goal (goal.go): a task session keeps working until its acceptance criteria pass
 	"task_goal":           "1",    // 1: the first prompt of a claude-code task session starts with /goal; 0: no prefix
 	"task_goal_turns":     "60",   // the goal stops after this many turns

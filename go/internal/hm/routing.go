@@ -1,0 +1,290 @@
+package hm
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"factory/go/internal/shlex"
+)
+
+// Supported agent runtimes.
+const (
+	RuntimeClaude = "claude"
+	RuntimePi     = "pi"
+	RuntimeAgy    = "agy"
+	RuntimeCodex  = "codex"
+)
+
+func validRuntime(rt string) bool {
+	return rt == RuntimeClaude || rt == RuntimePi || rt == RuntimeAgy || rt == RuntimeCodex
+}
+
+func checkRoutingCfg(key, value string) error {
+	switch key {
+	case "runtime", "judge_runtime":
+		if !validRuntime(value) {
+			return fmt.Errorf("%s %q refused: use claude, pi, agy or codex", key, value)
+		}
+	case "simple_runtime":
+		if value != "" && !validRuntime(value) {
+			return fmt.Errorf("simple_runtime %q refused: use empty, claude, pi, agy or codex", value)
+		}
+	case "simple_model":
+		if value != "" {
+			return CheckRuntimeModel(RuntimeAgy, value)
+		}
+	case "local_base_url":
+		if value != "" && !strings.HasPrefix(value, "http://") && !strings.HasPrefix(value, "https://") {
+			return fmt.Errorf("local_base_url %q refused: must start with http:// or https://", value)
+		}
+	}
+	return nil
+}
+
+// CheckRuntimeModel validates a model ID for the given runtime, always refusing Fable.
+func CheckRuntimeModel(rt, m string) error {
+	m = strings.TrimSpace(m)
+	if m == "" || strings.ContainsAny(m, " \t\r\n") || strings.Contains(strings.ToLower(m), "fable") {
+		return fmt.Errorf("model %q refused: empty, whitespace, or Fable", m)
+	}
+	if rt == "" || rt == RuntimeClaude {
+		if strings.HasPrefix(m, "claude-") || (strings.HasPrefix(m, "local/") && len(strings.TrimPrefix(m, "local/")) > 0) {
+			return nil
+		}
+		return fmt.Errorf("model %q refused for claude runtime: use claude-* or local/*", m)
+	}
+	return nil
+}
+
+// IsLocalModel reports whether the selected runtime/model routes to a local endpoint.
+func IsLocalModel(rt, m, localBaseURL string) bool {
+	if strings.HasPrefix(m, "local/") || strings.HasPrefix(m, "ollama/") {
+		return true
+	}
+	return localBaseURL != "" && !strings.HasPrefix(m, "claude-") && !strings.HasPrefix(m, "gemini-")
+}
+
+// SimpleTask reports whether t is eligible for Round-1 simple/local model routing:
+// non-release, not T3, no sensitive paths in scope, 1-2 criteria, and <= 2 scope paths.
+func SimpleTask(home string, t *Task) bool {
+	if t == nil || t.Kind == KindRelease || t.Tier == "T3" {
+		return false
+	}
+	if risky, _ := Risk(home, t, nil); risky {
+		return false
+	}
+	crit := len(Criteria(t.Acceptance))
+	return crit >= 1 && crit <= 2 && scopePaths(t) <= 2
+}
+
+// TaskRoute selects the runtime, model, effort, and whether this is a Round-1 simple route.
+// Round >= 2 automatically escalates back to the configured cloud runtime/model.
+func (r *Runner) TaskRoute(t *Task, round int, changed []string) (rt, model, effort string, simple, risky bool, why string, err error) {
+	baseRT := strings.TrimSpace(r.Store.Cfg("runtime"))
+	if baseRT == "" {
+		baseRT = RuntimeClaude
+	}
+	eff := strings.TrimSpace(r.Store.Cfg("effort"))
+	if eff == "" {
+		eff = "medium"
+	}
+	switch eff {
+	case "low", "medium", "high", "xhigh", "max":
+	default:
+		return "", "", "", false, false, "", fmt.Errorf("effort %q must be low, medium, high, xhigh or max", eff)
+	}
+	risky, why = r.CoderRisk(t, changed)
+	sm := strings.TrimSpace(r.Store.Cfg("simple_model"))
+	if !risky && round <= 1 && sm != "" && SimpleTask(r.Env.Home, t) {
+		srt := strings.TrimSpace(r.Store.Cfg("simple_runtime"))
+		if srt == "" {
+			srt = baseRT
+		}
+		if err := CheckRuntimeModel(srt, sm); err != nil {
+			return "", "", "", false, false, "", err
+		}
+		return srt, sm, eff, true, false, "simple task", nil
+	}
+	m := strings.TrimSpace(r.Store.Cfg("model"))
+	if risky {
+		m = strings.TrimSpace(r.Store.Cfg("risk_model"))
+	}
+	if err := CheckRuntimeModel(baseRT, m); err != nil {
+		return "", "", "", false, false, "", err
+	}
+	return baseRT, m, eff, false, risky, why, nil
+}
+
+// JudgeModelFor selects the model and effort for a judge running on jrt.
+func (r *Runner) JudgeModelFor(jrt string, risky bool) (string, string, error) {
+	m := strings.TrimSpace(r.Store.Cfg("model"))
+	if risky {
+		m = strings.TrimSpace(r.Store.Cfg("risk_model"))
+	}
+	if err := CheckRuntimeModel(jrt, m); err != nil {
+		return "", "", err
+	}
+	eff := strings.TrimSpace(r.Store.Cfg("effort"))
+	if eff == "" {
+		eff = "medium"
+	}
+	return m, eff, nil
+}
+
+// AgyModelID maps a Hivemill model + effort into an `agy --model` identifier.
+func AgyModelID(model, effort string) string {
+	m := strings.TrimPrefix(strings.TrimSpace(model), "local/")
+	tier := effort
+	switch tier {
+	case "":
+		tier = "medium"
+	case "xhigh", "max":
+		if strings.HasPrefix(m, "claude-") || m == "gemini-4-carbon" {
+			tier = "high"
+		} else if tier == "max" {
+			tier = "xhigh"
+		}
+	}
+	switch m {
+	case "claude-sonnet-5-5", "claude-opus-5-5", "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen":
+		return m + "-" + tier
+	default:
+		return m
+	}
+}
+
+// RenderAgyWorkspace writes .agents/rules/hivemill-role.md and .agents/hooks.json in cwd
+// and excludes /.agents/ in .git/info/exclude when cwd is a git worktree/clone.
+func RenderAgyWorkspace(e Env, role, cwd, promptText string) error {
+	gitEx := filepath.Join(cwd, ".git", "info", "exclude")
+	if st, err := os.Stat(filepath.Join(cwd, ".git")); err == nil && st.IsDir() {
+		_ = os.MkdirAll(filepath.Dir(gitEx), 0o755)
+		b, _ := os.ReadFile(gitEx)
+		if !strings.Contains(string(b), "/.agents/") {
+			_ = os.WriteFile(gitEx, append(b, []byte("\n/.agents/\n")...), 0o644)
+		}
+	}
+	rulesDir := filepath.Join(cwd, ".agents", "rules")
+	if err := os.MkdirAll(rulesDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(rulesDir, "hivemill-role.md"), []byte(promptText), 0o600); err != nil {
+		return err
+	}
+	bin, err := SelfBinary()
+	if err != nil || !filepath.IsAbs(bin) {
+		bin = "hivemill"
+	}
+	guardRole := "coder"
+	stopSub := "gate agy-hook"
+	if role == "task-judge" || role == "judge" {
+		guardRole = "judge"
+		stopSub = "judge agy-hook"
+	}
+	guardCmd := fmt.Sprintf("%s guard --home %s --agy-adapter --role %s || printf '{\"decision\":\"deny\",\"reason\":\"hivemill guard failed\"}\\n'",
+		shlex.Quote(bin), shlex.Quote(e.Home), guardRole)
+	stopCmd := fmt.Sprintf("%s %s || printf '{}\\n'", shlex.Quote(bin), stopSub)
+
+	hooksDoc := map[string]any{
+		"hivemill-guard": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{
+					"matcher": "*",
+					"hooks": []any{
+						map[string]any{"type": "command", "command": guardCmd, "timeout": 120},
+					},
+				},
+			},
+			"Stop": []any{
+				map[string]any{"type": "command", "command": stopCmd, "timeout": 1800},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(hooksDoc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(cwd, ".agents", "hooks.json"), append(raw, '\n'), 0o600)
+}
+
+// CodexEffort maps Hivemill effort strings to Codex model_reasoning_effort values.
+func CodexEffort(effort string) string {
+	switch strings.ToLower(strings.TrimSpace(effort)) {
+	case "low", "medium", "high":
+		return strings.ToLower(strings.TrimSpace(effort))
+	case "max", "xhigh":
+		return "high"
+	default:
+		return ""
+	}
+}
+
+// CodexModelArg strips any "local/" prefix and returns the model slug for codex -m.
+func CodexModelArg(model string) string {
+	return strings.TrimSpace(strings.TrimPrefix(model, "local/"))
+}
+
+// RenderCodexWorkspace writes AGENTS.md and .codex/hooks.json into a Codex worktree.
+func RenderCodexWorkspace(e Env, role, cwd, promptText string) error {
+	if cwd == "" {
+		return nil
+	}
+	gitEx := filepath.Join(cwd, ".git", "info", "exclude")
+	if st, err := os.Stat(filepath.Join(cwd, ".git")); err == nil && st.IsDir() {
+		_ = os.MkdirAll(filepath.Dir(gitEx), 0o755)
+		b, _ := os.ReadFile(gitEx)
+		if !strings.Contains(string(b), "/.codex/") {
+			_ = os.WriteFile(gitEx, append(b, []byte("\n/.codex/\n")...), 0o644)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cwd, "AGENTS.md"), []byte(promptText), 0o644); err != nil {
+		return fmt.Errorf("write AGENTS.md for codex: %w", err)
+	}
+	codexDir := filepath.Join(cwd, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		return fmt.Errorf("mkdir .codex: %w", err)
+	}
+	bin, err := SelfBinary()
+	if err != nil || !filepath.IsAbs(bin) {
+		bin = "hivemill"
+	}
+	guardRole := "coder"
+	stopSub := "gate hook"
+	if role == "task-judge" || role == "judge" {
+		guardRole = "judge"
+		stopSub = "judge hook"
+	}
+	guardCmd := fmt.Sprintf("%s guard --home %s --role %s", shlex.Quote(bin), shlex.Quote(e.Home), guardRole)
+	stopCmd := fmt.Sprintf("%s %s", shlex.Quote(bin), stopSub)
+
+	hooksDoc := map[string]any{
+		"hooks": map[string]any{
+			"PreToolUse": []any{
+				map[string]any{
+					"matcher": "Bash|apply_patch",
+					"hooks": []any{
+						map[string]any{"type": "command", "command": guardCmd, "timeout": 120},
+					},
+				},
+			},
+			"Stop": []any{
+				map[string]any{
+					"hooks": []any{
+						map[string]any{"type": "command", "command": stopCmd, "timeout": 1800},
+					},
+				},
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(hooksDoc, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "hooks.json"), append(raw, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write .codex/hooks.json: %w", err)
+	}
+	return nil
+}

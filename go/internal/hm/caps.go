@@ -212,25 +212,33 @@ func (r *Runner) ReadCaps(now time.Time) Caps {
 
 // DispatchBlock says why no new run may start now ("" = it may). Active runs are never stopped by these caps.
 func (c *Caps) DispatchBlock(s Store, project string) string {
+	return c.DispatchBlockForRuntime(s, project, RuntimeClaude, "")
+}
+
+// DispatchBlockForRuntime skips Claude plan-quota checks when dispatching to a non-Claude runtime or a local model.
+func (c *Caps) DispatchBlockForRuntime(s Store, project, rt, model string) string {
 	c.Probe = false
 	if c.runError != nil {
 		return c.runError.Error()
 	}
-	if why := c.daily.block(); why != "" {
-		return why
-	}
-	if why := c.UsageUnknown(s); why != "" {
-		if c.probeAllowed(s) {
-			c.Probe = true // one run may start; it renders a status line and so refreshes the reading
-		} else {
-			return "usage unknown: " + why
+	bypassQuota := (rt != "" && rt != RuntimeClaude) || IsLocalModel(rt, model, s.Cfg("local_base_url"))
+	if !bypassQuota {
+		if why := c.daily.block(); why != "" {
+			return why
 		}
-	}
-	if f := c.Usage.FiveHour; f != nil && *f >= float64(cfgInt(s, "max_five_hour_pct")) {
-		return fmt.Sprintf("usage: 5h at %.0f%% (cap %s%%)", *f, s.Cfg("max_five_hour_pct"))
-	}
-	if f := c.Usage.SevenDay; f != nil && *f >= float64(cfgInt(s, "max_seven_day_pct")) {
-		return fmt.Sprintf("usage: 7d at %.0f%% (cap %s%%)", *f, s.Cfg("max_seven_day_pct"))
+		if why := c.UsageUnknown(s); why != "" {
+			if c.probeAllowed(s) {
+				c.Probe = true // one run may start; it renders a status line and so refreshes the reading
+			} else {
+				return "usage unknown: " + why
+			}
+		}
+		if f := c.Usage.FiveHour; f != nil && *f >= float64(cfgInt(s, "max_five_hour_pct")) {
+			return fmt.Sprintf("usage: 5h at %.0f%% (cap %s%%)", *f, s.Cfg("max_five_hour_pct"))
+		}
+		if f := c.Usage.SevenDay; f != nil && *f >= float64(cfgInt(s, "max_seven_day_pct")) {
+			return fmt.Sprintf("usage: 7d at %.0f%% (cap %s%%)", *f, s.Cfg("max_seven_day_pct"))
+		}
 	}
 	// with placement, Start applies the floor when the pick is local; a probe always runs here, so it is applied now
 	if c.MemMB >= 0 && c.MemMB < c.MemMin && (!placementOn(s) || c.Probe) {
