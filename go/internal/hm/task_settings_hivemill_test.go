@@ -35,6 +35,7 @@ func TestTaskSettingsHivemillAllowsOnlyReadOnlyForms(t *testing.T) {
 		"Bash(hivemill run status)", "Bash(hivemill run status *)",
 		"Bash(hivemill task show *)", "Bash(hivemill goal show *)", "Bash(hivemill goal tokens *)",
 		"Bash(hivemill branches audit)", "Bash(hivemill branches audit *)",
+		"Bash(hivemill wf *)", "Bash(hivemill inbox*)",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("task hivemill allows\n got %q\nwant %q", got, want)
