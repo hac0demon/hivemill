@@ -101,7 +101,17 @@
       "Bash(su:*)",
       "Bash(doas:*)",
       "Bash(pkexec:*)",
-      "Bash(docker:*)"
+      "Bash(docker:*)",
+      "Edit(/@FACTORY_LIVE_HOME@/.pi)",
+      "Edit(/@FACTORY_LIVE_HOME@/.pi/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/workflows)",
+      "Edit(/@FACTORY_LIVE_HOME@/workflows/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/AGENTS.md)",
+      "Edit(/@FACTORY_LIVE_HOME@/AGENTS.md/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/.agents)",
+      "Edit(/@FACTORY_LIVE_HOME@/.agents/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/.codex)",
+      "Edit(/@FACTORY_LIVE_HOME@/.codex/**)"
     ],
     "allow": [
       "Bash(factory:*)",
@@ -149,7 +159,9 @@
       "Bash(GOTOOLCHAIN=local GOFLAGS=-mod=mod GOPROXY=off GOMODCACHE=~/.local/lib/factory/go/mod ~/.local/go/bin/gofmt -l:*)",
       "Bash(GOTOOLCHAIN=local GOFLAGS=-mod=mod GOPROXY=off GOMODCACHE=~/.local/lib/factory/go/mod ~/.local/go/bin/gofmt -d:*)",
       "Workflow(coder-skills:multi-angle-review)",
-      "Workflow"
+      "Workflow",
+      "Bash(hivemill wf *)",
+      "Bash(hivemill inbox*)"
     ]
   },
   "enabledPlugins": {

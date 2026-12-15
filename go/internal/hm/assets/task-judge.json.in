@@ -77,7 +77,10 @@
       "Bash(GOTOOLCHAIN=local GOFLAGS=-mod=mod GOPROXY=off GOMODCACHE=~/.local/lib/factory/go/mod ~/.local/go/bin/go version:*)",
       "Bash(GOTOOLCHAIN=local GOFLAGS=-mod=mod GOPROXY=off GOMODCACHE=~/.local/lib/factory/go/mod ~/.local/go/bin/gofmt -l:*)",
       "Bash(GOTOOLCHAIN=local GOFLAGS=-mod=mod GOPROXY=off GOMODCACHE=~/.local/lib/factory/go/mod ~/.local/go/bin/gofmt -d:*)",
-      "Workflow(reviewer-skills:multi-angle-review)"
+      "Workflow(reviewer-skills:multi-angle-review)",
+      "Bash(hivemill wf review *)",
+      "Bash(hivemill wf tsr *)",
+      "Bash(hivemill inbox*)"
     ]
   },
   "enabledPlugins": {

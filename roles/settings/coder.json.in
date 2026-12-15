@@ -1,5 +1,7 @@
 {
-  "attribution": {"pr": ""},
+  "attribution": {
+    "pr": ""
+  },
   "permissions": {
     "deny": [
       "Bash(gh pr merge:*)",
@@ -96,7 +98,17 @@
       "Bash(su:*)",
       "Bash(doas:*)",
       "Bash(pkexec:*)",
-      "Bash(docker:*)"
+      "Bash(docker:*)",
+      "Edit(/@FACTORY_LIVE_HOME@/.pi)",
+      "Edit(/@FACTORY_LIVE_HOME@/.pi/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/workflows)",
+      "Edit(/@FACTORY_LIVE_HOME@/workflows/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/AGENTS.md)",
+      "Edit(/@FACTORY_LIVE_HOME@/AGENTS.md/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/.agents)",
+      "Edit(/@FACTORY_LIVE_HOME@/.agents/**)",
+      "Edit(/@FACTORY_LIVE_HOME@/.codex)",
+      "Edit(/@FACTORY_LIVE_HOME@/.codex/**)"
     ],
     "allow": [
       "Bash(hivemill:*)",
