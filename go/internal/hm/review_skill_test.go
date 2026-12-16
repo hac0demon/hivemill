@@ -58,3 +58,33 @@ func TestOmpRuntimeAccepted(t *testing.T) {
 		t.Fatal("omp2 was accepted")
 	}
 }
+
+// omp runs a skill in a nested session with its own id; the gate finds it by the worktree the session records as cwd.
+func TestWorktreeSkillRan(t *testing.T) {
+	home := t.TempDir()
+	wt := filepath.Join(home, "worktrees", "G-001-T-0001")
+	dir := filepath.Join(home, ".omp", "agent", "sessions", "-worktrees-G-001-T-0001")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rec := `{"type":"session","version":3,"id":"01a2","cwd":"` + wt + `"}` + "\n" +
+		`{"type":"custom_message","customType":"skill-prompt","content":"[IMPORTANT: User invoked the \"code-review\" skill; follow its instructions.]"}` + "\n"
+	f := filepath.Join(dir, "2026-01-01T00-00-00-000Z_01a27dd0-07de-720a-8f3e-29c22e66848b.jsonl")
+	if err := os.WriteFile(f, []byte(rec), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Env: Env{UserHome: home}}
+	since := time.Now().Add(-time.Minute)
+	if !r.worktreeSkillRan(wt, since, "code-review") {
+		t.Fatal("the nested session record was not seen")
+	}
+	if r.worktreeSkillRan(filepath.Join(home, "worktrees", "other"), since, "code-review") {
+		t.Fatal("another worktree matched")
+	}
+	if r.worktreeSkillRan("", since, "code-review") {
+		t.Fatal("an empty worktree matched")
+	}
+	if r.worktreeSkillRan(wt, since, "h-reason") {
+		t.Fatal("another skill matched code-review")
+	}
+}

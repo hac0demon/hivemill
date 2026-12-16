@@ -236,6 +236,10 @@ func (r *Runner) ReviewRan(run *Run) bool {
 			return true
 		}
 	}
+	// omp and pi run a skill in a nested session with its own id, so any session log of this worktree counts
+	if r.worktreeSkillRan(run.Worktree, since, "code-review") {
+		return true
+	}
 	return false
 }
 
@@ -248,20 +252,65 @@ func (r *Runner) sessionSkillRan(sid string, since time.Time, skill string) bool
 	}
 	for _, rt := range []string{"pi", "omp"} {
 		matches, _ := filepath.Glob(filepath.Join(r.Env.UserHome, "."+rt, "agent", "sessions", "*", "*"+sid+"*.jsonl"))
+		if sessionSkillFiles(skill, matches, since) {
+			return true
+		}
+	}
+	return false
+}
+
+// worktreeSkillRan is sessionSkillRan for a worktree: omp and pi run a skill in a nested session with its own id,
+// and they slug the session directory by a home-relative path, so the session that names the worktree as its cwd counts.
+func (r *Runner) worktreeSkillRan(wt string, since time.Time, skill string) bool {
+	if wt == "" {
+		return false
+	}
+	cwd := string('"') + "cwd" + string('"') + ":" + string('"') + wt + string('"')
+	for _, rt := range []string{"pi", "omp"} {
+		matches, _ := filepath.Glob(filepath.Join(r.Env.UserHome, "."+rt, "agent", "sessions", "*", "*.jsonl"))
 		for _, f := range matches {
 			fi, err := os.Stat(f)
 			if err != nil || fi.ModTime().Before(since) {
 				continue
 			}
 			b, err := os.ReadFile(f)
-			if err != nil {
+			if err != nil || !strings.Contains(string(b), cwd) {
 				continue
 			}
-			for _, line := range strings.Split(string(b), "\n") {
-				if strings.Contains(line, `"customType":"skill-prompt"`) && strings.Contains(line, "\\\""+skill+"\\\"") {
-					return true
-				}
+			if sessionSkillIn(skill, string(b)) {
+				return true
 			}
+		}
+	}
+	return false
+}
+
+// sessionSkillFiles is sessionSkillIn over the logs newer than since.
+func sessionSkillFiles(skill string, files []string, since time.Time) bool {
+	for _, f := range files {
+		fi, err := os.Stat(f)
+		if err != nil || fi.ModTime().Before(since) {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err == nil && sessionSkillIn(skill, string(b)) {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionSkillIn reports whether a session log ran the named skill: the skill-prompt content names it in quotes
+// after invoked the, which JSON decoding turns into plain quotes.
+func sessionSkillIn(skill, text string) bool {
+	quoted := string('"') + skill + string('"')
+	for _, line := range strings.Split(text, "\n") {
+		var rec struct {
+			CustomType string `json:"customType"`
+			Content    string `json:"content"`
+		}
+		if json.Unmarshal([]byte(line), &rec) == nil && rec.CustomType == "skill-prompt" && strings.Contains(rec.Content, quoted) {
+			return true
 		}
 	}
 	return false
