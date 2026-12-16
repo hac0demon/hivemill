@@ -185,7 +185,7 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 				return "", err
 			}
 		}
-		args = []string{"--model", AgyModelID(l.Model, l.Effort), "--effort", l.Effort, "--mode", "auto", "--add-dir", h.Home}
+		args = []string{"--model", AgyModelID(l.Model, l.Effort), "--effort", l.Effort, "--mode", "auto", "--add-dir", h.Home, "--dangerously-skip-permissions"}
 		if l.Resume != "" {
 			sid = l.Resume
 			args = append(args, "--conversation", l.Resume)
