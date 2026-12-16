@@ -353,7 +353,7 @@ func (r *Runner) StartJudge(run *Run) error {
 	run.JudgeHead, run.JudgeBlocks, run.State = run.Head, 0, Judging
 	kick := fmt.Sprintf("You are `%s`, the factory task-judge. Judge %s (%s). Read the judge packet %s in your cwd, then answer "+
 		"with the verdict JSON block.", name, run.Task, run.PRURL, rel)
-	if jrt == RuntimeAgy || jrt == RuntimePi || jrt == RuntimeCodex {
+	if jrt == RuntimeAgy || jrt == RuntimePi || jrt == RuntimeOmp || jrt == RuntimeCodex {
 		return r.runHeadlessJudge(run, jrt, name, model, effort, rel, packet, risky, why)
 	}
 	_, err = r.StartSession(run, Launch{Role: "task-judge", Name: name, Cwd: run.Worktree, Model: model, Effort: effort,
@@ -392,6 +392,11 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 				argv = append(argv, "-c", fmt.Sprintf(`model_reasoning_effort=%q`, eff))
 			}
 			argv = append(argv, p)
+		case RuntimeOmp:
+			argv = []string{"omp", "-p", p, "--model", strings.TrimPrefix(model, "local/"), "--auto-approve", "--no-session"}
+			if effort != "" {
+				argv = append(argv, "--thinking", effort)
+			}
 		default:
 			argv = []string{"pi", "-p", p, "--model", strings.TrimPrefix(model, "local/")}
 		}

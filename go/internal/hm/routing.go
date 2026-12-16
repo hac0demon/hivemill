@@ -14,23 +14,24 @@ import (
 const (
 	RuntimeClaude = "claude"
 	RuntimePi     = "pi"
+	RuntimeOmp    = "omp"
 	RuntimeAgy    = "agy"
 	RuntimeCodex  = "codex"
 )
 
 func validRuntime(rt string) bool {
-	return rt == RuntimeClaude || rt == RuntimePi || rt == RuntimeAgy || rt == RuntimeCodex
+	return rt == RuntimeClaude || rt == RuntimePi || rt == RuntimeOmp || rt == RuntimeAgy || rt == RuntimeCodex
 }
 
 func checkRoutingCfg(key, value string) error {
 	switch key {
 	case "runtime", "judge_runtime":
 		if !validRuntime(value) {
-			return fmt.Errorf("%s %q refused: use claude, pi, agy or codex", key, value)
+			return fmt.Errorf("%s %q refused: use claude, pi, omp, agy or codex", key, value)
 		}
 	case "simple_runtime":
 		if value != "" && !validRuntime(value) {
-			return fmt.Errorf("simple_runtime %q refused: use empty, claude, pi, agy or codex", value)
+			return fmt.Errorf("simple_runtime %q refused: use empty, claude, pi, omp, agy or codex", value)
 		}
 	case "simple_model":
 		if value != "" {

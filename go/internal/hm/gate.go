@@ -232,6 +232,37 @@ func (r *Runner) ReviewRan(run *Run) bool {
 				return true
 			}
 		}
+		if r.sessionSkillRan(s.SID, since, "code-review") {
+			return true
+		}
+	}
+	return false
+}
+
+// sessionSkillRan reports whether the pi or omp session log of sid ran the named skill since the round start: those
+// runtimes record a skill invocation as a skill-prompt custom message that names the skill, not as a Claude Code
+// forked-skill record. A session log is <user home>/.<runtime>/agent/sessions/<cwd slug>/<stamp>_<session id>.jsonl.
+func (r *Runner) sessionSkillRan(sid string, since time.Time, skill string) bool {
+	if sid == "" {
+		return false
+	}
+	for _, rt := range []string{"pi", "omp"} {
+		matches, _ := filepath.Glob(filepath.Join(r.Env.UserHome, "."+rt, "agent", "sessions", "*", "*"+sid+"*.jsonl"))
+		for _, f := range matches {
+			fi, err := os.Stat(f)
+			if err != nil || fi.ModTime().Before(since) {
+				continue
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				continue
+			}
+			for _, line := range strings.Split(string(b), "\n") {
+				if strings.Contains(line, `"customType":"skill-prompt"`) && strings.Contains(line, "\\\""+skill+"\\\"") {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }

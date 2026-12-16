@@ -180,6 +180,26 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 		if l.Resume != "" {
 			sid = l.Resume
 			args = append(args, "--continue")
+		} else {
+			args = append(args, "--session-id", sid) // the gate finds this session's skill records by id
+		}
+	case RuntimeOmp:
+		binName = "omp"
+		if !remote {
+			if err := RenderAgyWorkspace(h, l.Role, l.Cwd, string(pb)); err != nil {
+				return "", err
+			}
+			_ = r.linkHaftLedger(run) // haft-pi resolves the live home ledger from this worktree
+		}
+		args = []string{"--model", strings.TrimPrefix(l.Model, "local/"), "--append-system-prompt", sysprompt, "--auto-approve"}
+		if l.Effort != "" {
+			args = append(args, "--thinking", l.Effort)
+		}
+		if l.Resume != "" {
+			sid = l.Resume
+			args = append(args, "--resume", l.Resume)
+		} else {
+			args = append(args, "--session-id", sid) // the gate finds this session's skill records by id
 		}
 	case RuntimeAgy:
 		binName = "agy"
