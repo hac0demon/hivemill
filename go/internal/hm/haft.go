@@ -42,9 +42,10 @@ func haftTaskMention(v any, task string) bool {
 	return re.Match(b)
 }
 
-// haftDecisions is the current governing decisions that name the task, from haft decision governing-set.
+// haftDecisions is the current governing decisions for the task. governing-set --subject-ref scopes the
+// projection on the server; its compact refs are bare ids, so a string ref is already task-scoped and is kept.
 func (r *Runner) haftDecisions(task string) ([]string, error) {
-	doc, err := r.haftJSON("decision", "governing-set", "--json", "--limit", "20")
+	doc, err := r.haftJSON("decision", "governing-set", "--json", "--limit", "20", "--subject-ref", task)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +53,7 @@ func (r *Runner) haftDecisions(task string) ([]string, error) {
 	refs, _ := frontier["current_decision_refs"].([]any)
 	var out []string
 	for _, ref := range refs {
-		if !haftTaskMention(ref, task) {
+		if _, bare := ref.(string); !bare && !haftTaskMention(ref, task) {
 			continue
 		}
 		out = append(out, haftDecisionLine(ref))

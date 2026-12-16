@@ -111,6 +111,17 @@ func TestHaftPRBodyAppendsDecisionsOnce(t *testing.T) {
 	}
 }
 
+func TestHaftDecisionsAcceptsSubjectScopedBareRefs(t *testing.T) {
+	r, _, _ := haftTestRunner(t, map[string]string{"decision": "{\"authority_frontier\":{\"current_decision_refs\":[\"dec-20261215-51601874\"]}}"}, 0)
+	decisions, err := r.haftDecisions("T-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decisions) != 1 || !strings.Contains(decisions[0], "dec-20261215-51601874") {
+		t.Fatalf("subject-scoped bare refs = %v", decisions)
+	}
+}
+
 func TestLinkHaftLedger(t *testing.T) {
 	home := t.TempDir()
 	ledger := filepath.Join(home, ".haft")
