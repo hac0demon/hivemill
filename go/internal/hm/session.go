@@ -374,6 +374,11 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 			return sid, fmt.Errorf("hc send %s: exit %d: %s", l.Name, rc, firstLine(errs))
 		}
 	}
+	if l.Kickoff != "" {
+		if err := r.submitSend(l.Name, rt); err != nil {
+			return sid, err
+		}
+	}
 	role := "task"
 	if l.Role == "task-judge" {
 		role = "judge"
@@ -426,6 +431,18 @@ func (r *Runner) Prompt(name, text string) error {
 	}
 	if rc, _, errs := r.Tools.HC("send", name, text); rc != 0 {
 		return fmt.Errorf("hc send %s: exit %d: %s", name, rc, firstLine(errs))
+	}
+	return r.submitSend(name, strings.TrimSpace(r.Store.Cfg("runtime")))
+}
+
+// submitSend presses Enter after hc send for pi and omp: their composer keeps the typed text until Enter, unlike
+// claude, whose send already submits.
+func (r *Runner) submitSend(name, rt string) error {
+	if rt != RuntimePi && rt != RuntimeOmp {
+		return nil
+	}
+	if rc, _, errs := r.Tools.HC("keys", name, "enter"); rc != 0 {
+		return fmt.Errorf("hc keys %s enter: exit %d: %s", name, rc, firstLine(errs))
 	}
 	return nil
 }
