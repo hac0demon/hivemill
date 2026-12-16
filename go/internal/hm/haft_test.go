@@ -111,6 +111,17 @@ func TestHaftPRBodyAppendsDecisionsOnce(t *testing.T) {
 	}
 }
 
+func TestHaftCheckParsesFindingsAtExitOne(t *testing.T) {
+	r, _, _ := haftTestRunner(t, map[string]string{"check": haftCheckJSON}, 1)
+	probs, err := r.haftCheckProblems("T-0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(probs) != 1 || !strings.Contains(probs[0], "dec-3") {
+		t.Fatalf("findings at exit 1 = %v", probs)
+	}
+}
+
 func TestHaftDecisionsAcceptsSubjectScopedBareRefs(t *testing.T) {
 	r, _, _ := haftTestRunner(t, map[string]string{"decision": "{\"authority_frontier\":{\"current_decision_refs\":[\"dec-20261215-51601874\"]}}"}, 0)
 	decisions, err := r.haftDecisions("T-0001")

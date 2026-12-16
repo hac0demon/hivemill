@@ -82,9 +82,16 @@ func haftDecisionLine(ref any) string {
 // haftCheckProblems returns haft governance findings that name the task: stale, drifted, unassessed decisions
 // and coverage gaps. The ledger-wide spec_health findings are not about one task and stay out of the gate.
 func (r *Runner) haftCheckProblems(task string) ([]string, error) {
-	doc, err := r.haftJSON("check", "--json")
-	if err != nil {
-		return nil, err
+	if r.Tools.Sh == nil {
+		return nil, fmt.Errorf("haft unavailable: no shell")
+	}
+	rc, raw := r.Tools.Sh(r.Env.Home, 60*time.Second, nil, haftBin(), "check", "--json")
+	if rc != 0 && rc != 1 { // haft check exits 1 when it has findings; the JSON is still the projection
+		return nil, fmt.Errorf("haft check exited %d: %s", rc, firstLine(raw))
+	}
+	var doc map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &doc); err != nil {
+		return nil, fmt.Errorf("haft check: not JSON: %v", err)
 	}
 	var out []string
 	for _, kind := range []string{"stale", "drifted", "unassessed", "coverage_gaps"} {
