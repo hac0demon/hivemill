@@ -171,6 +171,7 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 		binName = "pi"
 		if !remote {
 			_ = RenderAgyWorkspace(h, l.Role, l.Cwd, string(pb))
+			_ = r.linkHaftLedger(run) // haft-pi resolves the live home ledger from this worktree
 		}
 		args = []string{"--model", strings.TrimPrefix(l.Model, "local/"), "--append-system-prompt", sysprompt}
 		if l.Resume != "" {

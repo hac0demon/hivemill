@@ -2,6 +2,7 @@ package hm
 
 import (
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -107,6 +108,54 @@ func TestHaftPRBodyAppendsDecisionsOnce(t *testing.T) {
 	}
 	if plain := r.haftPRBody(body, "T-7777"); plain != body {
 		t.Fatalf("a task without decisions changed the body:\n%s", plain)
+	}
+}
+
+func TestLinkHaftLedger(t *testing.T) {
+	home := t.TempDir()
+	ledger := filepath.Join(home, ".haft")
+	if err := os.MkdirAll(ledger, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wt := t.TempDir()
+	gitDir := filepath.Join(wt, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Env: Env{Home: home}, Tools: Tools{Git: func(string, ...string) (int, string, string) { return 0, ".git", "" }}}
+	if err := r.linkHaftLedger(&Run{Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := os.Readlink(filepath.Join(wt, ".haft"))
+	if err != nil || target != ledger {
+		t.Fatalf("link %q (%v), want %q", target, err, ledger)
+	}
+	if err := r.linkHaftLedger(&Run{Worktree: wt}); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := os.ReadFile(filepath.Join(gitDir, "info", "exclude"))
+	if err != nil || !strings.Contains(string(ex), "/.haft/") {
+		t.Fatalf("exclude %q (%v)", ex, err)
+	}
+
+	wt2 := t.TempDir()
+	r2 := &Runner{Env: Env{Home: t.TempDir()}, Tools: Tools{}}
+	if err := r2.linkHaftLedger(&Run{Worktree: wt2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(wt2, ".haft")); !os.IsNotExist(err) {
+		t.Fatalf("no ledger in home must not link: %v", err)
+	}
+
+	existing := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(existing, ".haft"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.linkHaftLedger(&Run{Worktree: existing}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(filepath.Join(existing, ".haft")); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("an existing .haft was replaced: %v %v", fi, err)
 	}
 }
 

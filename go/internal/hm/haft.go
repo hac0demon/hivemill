@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -113,6 +114,46 @@ func haftFindingLine(v any) string {
 		return truncate(string(b), 200)
 	}
 	return strings.Join(parts, "; ")
+}
+
+// linkHaftLedger points a factory worktree's .haft at the live home ledger, so haft-pi in a pi session
+// resolves the same project memory. An existing entry is left alone and the link is excluded from git.
+func (r *Runner) linkHaftLedger(run *Run) error {
+	if run == nil || run.Worktree == "" {
+		return nil
+	}
+	src := filepath.Join(r.Env.Home, ".haft")
+	if fi, err := os.Stat(src); err != nil || !fi.IsDir() {
+		return nil
+	}
+	dst := filepath.Join(run.Worktree, ".haft")
+	if _, err := os.Lstat(dst); err == nil {
+		return nil
+	}
+	if err := os.Symlink(src, dst); err != nil {
+		return err
+	}
+	if r.Tools.Git == nil {
+		return nil
+	}
+	rc, dir, _ := r.Tools.Git(run.Worktree, "rev-parse", "--git-dir")
+	if rc != 0 {
+		return nil
+	}
+	gd := strings.TrimSpace(dir)
+	if gd == "" {
+		return nil
+	}
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(run.Worktree, gd)
+	}
+	gitEx := filepath.Join(gd, "info", "exclude")
+	_ = os.MkdirAll(filepath.Dir(gitEx), 0o755)
+	b, _ := os.ReadFile(gitEx)
+	if !strings.Contains(string(b), "/.haft/") {
+		_ = os.WriteFile(gitEx, append(b, []byte("\n/.haft/\n")...), 0o644)
+	}
+	return nil
 }
 
 // haftPRBody appends the task's haft decisions as a <details> block so the PR records the FPF decision behind
