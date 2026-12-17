@@ -236,6 +236,80 @@ func CodexModelArg(model string) string {
 	return strings.TrimSpace(strings.TrimPrefix(model, "local/"))
 }
 
+// RenderOmpWorkspace writes .omp/hooks/hivemill-stop.ts (omp loads it with --hook), excludes /.omp/ when cwd is a git
+// worktree, and returns the hook file's absolute path.
+func RenderOmpWorkspace(e Env, role, cwd string) (string, error) {
+	if cwd == "" {
+		return "", nil
+	}
+	gitEx := filepath.Join(cwd, ".git", "info", "exclude")
+	if st, err := os.Stat(filepath.Join(cwd, ".git")); err == nil && st.IsDir() {
+		_ = os.MkdirAll(filepath.Dir(gitEx), 0o755)
+		b, _ := os.ReadFile(gitEx)
+		if !strings.Contains(string(b), "/.omp/") {
+			_ = os.WriteFile(gitEx, append(b, []byte("\n/.omp/\n")...), 0o644)
+		}
+	}
+	dir := filepath.Join(cwd, ".omp", "hooks")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", fmt.Errorf("mkdir .omp/hooks: %w", err)
+	}
+	bin, err := SelfBinary()
+	if err != nil || !filepath.IsAbs(bin) {
+		bin = "hivemill"
+	}
+	sub := "gate hook"
+	if role == "task-judge" || role == "judge" {
+		sub = "judge hook"
+	}
+	hook := filepath.Join(dir, "hivemill-stop.ts")
+	if err := os.WriteFile(hook, []byte(ompStopHook(bin, sub)), 0o644); err != nil {
+		return "", fmt.Errorf("write .omp/hooks/hivemill-stop.ts: %w", err)
+	}
+	return hook, nil
+}
+
+// ompStopHook is the hook module. omp's session_stop event carries Claude's Stop shape (session_id, last_assistant_message,
+// stop_hook_active), so the hook forwards it to the runner's hook command and returns its decision: a block continues the
+// session with the gate's problems, as agy's .agents/hooks.json adapter does.
+func ompStopHook(bin, sub string) string {
+	return fmt.Sprintf(`import { spawn } from "node:child_process";
+
+const BIN = %q;
+const SUB = %q;
+
+function runHook(payload: unknown): Promise<string> {
+  return new Promise((resolve) => {
+    const p = spawn(BIN, SUB.split(" "), { stdio: ["pipe", "pipe", "ignore"] });
+    let out = "";
+    p.stdout?.on("data", (b: Buffer) => {
+      out += String(b);
+    });
+    p.on("close", () => resolve(out.trim()));
+    p.on("error", () => resolve(""));
+    p.stdin?.end(JSON.stringify(payload));
+  });
+}
+
+export default function hivemillStop(pi: any) {
+  pi.on("session_stop", async (e: any) => {
+    const out = await runHook({
+      session_id: e?.session_id ?? "",
+      last_assistant_message: e?.last_assistant_message ?? "",
+      stop_hook_active: !!e?.stop_hook_active,
+    });
+    if (!out || out === "{}") return undefined;
+    try {
+      const d = JSON.parse(out);
+      return d && d.decision === "block" ? d : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+}
+`, bin, sub)
+}
+
 // RenderCodexWorkspace writes AGENTS.md and .codex/hooks.json into a Codex worktree.
 func RenderCodexWorkspace(e Env, role, cwd, promptText string) error {
 	if cwd == "" {

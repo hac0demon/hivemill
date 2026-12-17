@@ -185,13 +185,21 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 		}
 	case RuntimeOmp:
 		binName = "omp"
+		var ompHook string
 		if !remote {
-			if err := RenderAgyWorkspace(h, l.Role, l.Cwd, string(pb)); err != nil {
+			// omp reads its own hook file (not agy's .agents/hooks.json): the session_stop hook runs the runner's gate hook,
+			// so a finished omp session advances the run the way agy and claude do.
+			hook, err := RenderOmpWorkspace(h, l.Role, l.Cwd)
+			if err != nil {
 				return "", err
 			}
+			ompHook = hook
 			_ = r.linkHaftLedger(run) // haft-pi resolves the live home ledger from this worktree
 		}
 		args = []string{"--model", strings.TrimPrefix(l.Model, "local/"), "--append-system-prompt", sysprompt, "--auto-approve"}
+		if ompHook != "" {
+			args = append(args, "--hook", ompHook)
+		}
 		if l.Effort != "" {
 			args = append(args, "--thinking", l.Effort)
 		}
