@@ -180,6 +180,15 @@ func TestAgyJudgeRecordsUsage(t *testing.T) {
 			if len(argv) == 0 || argv[0] != "agy" {
 				t.Fatalf("expected agy invocation, got %v", argv)
 			}
+			// the judge is a user command: HOME and PATH come from the runner's env, and the run marker is appended
+			var home, marker bool
+			for _, kv := range env {
+				home = home || strings.HasPrefix(kv, "HOME=")
+				marker = marker || strings.HasPrefix(kv, runMarkerVar+"=T-0001/")
+			}
+			if !home || !marker {
+				t.Fatalf("judge env lacks HOME or the run marker: %v", env)
+			}
 			return 0, agyEnvelope
 		}},
 	}
