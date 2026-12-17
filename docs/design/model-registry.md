@@ -128,6 +128,33 @@ Rules that keep budgets honest:
    NULL where unknown), add `hm_session_usage`, and wire `report.go`/`caps.go` to sum it per role — the status line's
    `judge 24/90` then means USD, not an unknown counter.
 
+## Implemented now (usage capture, first slice of the proposal)
+
+The pricing half is live; the registry table (`hm_models`) is still proposal.
+
+| piece | where | behaviour |
+| --- | --- | --- |
+| usage table | `hm/store.go` | `hm_session_usage` (sid, task, role, model, runtime, source, four counters, `usd` NULL = unpriced) created by the schema and by opening an old DB |
+| parser | `hm/cliusage.go` `ParseCliUsage` | agy/claude JSON envelope → `usage` counters (agy's `thinking_tokens` counts as output); codex JSONL → the last `turn.completed` usage; text-only omp/pi → nil (no usage reported, not zero) |
+| USD | `usdOf` / `AgyCostUSD` | `total_cost_usd` (claude), `cost_usd`, `cost.total_usd` (agy statusLine payload) |
+| agy cost hook | `AgyCostCapture` | writes a one-shot `statusLine` command that stores agy's cost/quota payload and passes `--settings`; `AgyCostUSD` reads it after the run |
+| judge capture | `hm/judge.go` `runHeadlessJudge` | agy gets the cost hook; codex runs `exec --json -o <file>` (usage from events, verdict from the file); the run's usage is recorded for the judge sid even when the verdict is invalid |
+| budget | `hm/caps.go` `taskSpendOf` | transcript costs plus `UsageUSD` (judge rows vs coding rows); unpriced rows are counted, not summed |
+
+### What the CLIs actually report (measured 2026-12-17)
+
+- **agy** `-p --output-format json` returns `{conversation_id,status,response,duration_seconds,num_turns,usage{input_tokens,output_tokens,thinking_tokens,cache_read_tokens,total_tokens}}`.
+  It carries **no USD**. The `statusLine` hook is **not fired in print mode** (a probe with a hook left no cost file), so agy USD is unpriced
+  unless the hook fires in UI/hub mode; `agy usage` is the quota view on a subscription plan.
+- **agy** `--model <tiered-id> --effort <e>` must agree: `--model gemini-4-carbon-high --effort low` is refused (`conflicts with --effort`), which is why
+  `AgyModelID` appends the tier.
+- **agy** has no local model: `agy models` lists only `gemini-4-*`, `gemini-pro-orchestrator*` and `claude-*-5-5`. A `deepseek-*` judge under
+  `judge_runtime=agy` would be an invalid model, so the judge must name an agy row.
+- **codex** `exec --json` prints JSONL events; `turn.completed` carries `{input_tokens,output_tokens,cached_input_tokens}` and no USD. Locally the
+  codex login is expired (401 refresh_token_expired), so that path is unverified here.
+- **claude** `-p --output-format json` returns `total_cost_usd` plus `usage` (incl. cache read/write); the binary is not installed on this machine,
+  and claude judges run through `StartSession`, where `spend.SessionCosts` already reads the transcript.
+
 ## Open questions
 
 - Where the orchestrator sits: `gemini-pro-orchestrator` is a *model* on agy (planner role in agy's own settings), not a

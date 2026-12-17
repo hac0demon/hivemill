@@ -328,6 +328,17 @@ func (r *Runner) taskSpendOf(task string) taskSpend {
 			sp.Coding += v
 		}
 	}
+	// Headless sessions on a runtime that reports USD (agy cost hook, claude total_cost_usd) have no transcript cost, so
+	// their hm_session_usage rows carry the spend instead. Unpriced rows stay unpriced rather than counting as $0.
+	coding, judgeUSD, _, uerr := r.Store.UsageUSD(task)
+	if uerr != nil {
+		if sp.err == nil {
+			sp.err = uerr
+		}
+		return sp
+	}
+	sp.Coding += coding
+	sp.Judge += judgeUSD
 	return sp
 }
 

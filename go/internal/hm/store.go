@@ -155,6 +155,8 @@ type Store interface {
 	Runs() ([]Run, error)
 	AddSession(s Session) error
 	Sessions(task string) ([]Session, error)
+	PutUsage(u SessionUsage) error
+	UsageUSD(task string) (coding, judge float64, unpriced int, err error)
 	ProjectIDs() ([]string, error)
 	RedMain(slug string) (map[string]any, bool)
 	SetRedMain(slug string, st map[string]any) error
@@ -203,6 +205,12 @@ CREATE TABLE IF NOT EXISTS hm_boss_work (id INTEGER PRIMARY KEY AUTOINCREMENT, r
 CREATE UNIQUE INDEX IF NOT EXISTS hm_boss_work_open ON hm_boss_work(ref) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS hm_boss_gate_retry (task TEXT NOT NULL, head TEXT NOT NULL, reason TEXT NOT NULL,
   recorded TEXT NOT NULL, PRIMARY KEY(task,head));
+CREATE TABLE IF NOT EXISTS hm_session_usage (sid TEXT PRIMARY KEY, task TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '', runtime TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  usd REAL, recorded TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS hm_session_usage_task ON hm_session_usage(task);
 `
 
 // sqliteTestPragmas are extra pragmas for every connection OpenSQLite and CreateSQLite open. Production leaves it
@@ -765,6 +773,69 @@ func (s *SQLite) Sessions(task string) ([]Session, error) {
 		out = append(out, x)
 	}
 	return out, rows.Err()
+}
+
+// PutUsage records a headless session's reported usage (hm_session_usage): one row per session, rewritten when the same
+// sid is measured again. USD nil is stored NULL, so an unpriced session stays unpriced.
+func (s *SQLite) PutUsage(u SessionUsage) error {
+	var usd any
+	if u.USD != nil {
+		usd = *u.USD
+	}
+	_, err := s.db.Exec(`INSERT INTO hm_session_usage(sid,task,role,model,runtime,source,input_tokens,output_tokens,
+		cache_read_tokens,cache_write_tokens,usd,recorded) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(sid) DO UPDATE SET task=excluded.task, role=excluded.role, model=excluded.model,
+		runtime=excluded.runtime, source=excluded.source, input_tokens=excluded.input_tokens,
+		output_tokens=excluded.output_tokens, cache_read_tokens=excluded.cache_read_tokens,
+		cache_write_tokens=excluded.cache_write_tokens, usd=excluded.usd, recorded=excluded.recorded`,
+		u.SID, u.Task, u.Role, u.Model, u.Runtime, u.Source, u.In, u.Out, u.CacheRead, u.CacheWrite, usd, nowISO())
+	return err
+}
+
+// Usage is a task's recorded headless usage rows.
+func (s *SQLite) Usage(task string) ([]SessionUsage, error) {
+	rows, err := s.db.Query(`SELECT sid,task,role,model,runtime,source,input_tokens,output_tokens,cache_read_tokens,
+		cache_write_tokens,usd FROM hm_session_usage WHERE task=? ORDER BY sid`, task)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SessionUsage
+	for rows.Next() {
+		var u SessionUsage
+		var usd sql.NullFloat64
+		if err := rows.Scan(&u.SID, &u.Task, &u.Role, &u.Model, &u.Runtime, &u.Source, &u.In, &u.Out,
+			&u.CacheRead, &u.CacheWrite, &usd); err != nil {
+			return nil, err
+		}
+		if usd.Valid {
+			v := usd.Float64
+			u.USD = &v
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// UsageUSD sums a task's recorded USD by role (judge vs coding) and counts the unpriced rows: a judge on a runtime that
+// reports no USD stays unpriced, so a budget never reads it as free.
+func (s *SQLite) UsageUSD(task string) (coding, judge float64, unpriced int, err error) {
+	us, err := s.Usage(task)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	for _, u := range us {
+		if u.USD == nil {
+			unpriced++
+			continue
+		}
+		if judgeSession(u.Role) {
+			judge += *u.USD
+		} else {
+			coding += *u.USD
+		}
+	}
+	return coding, judge, unpriced, nil
 }
 
 // RedMain is the red-main record the factory's monitor keeps for a repo (config red_main:<slug>), if any.

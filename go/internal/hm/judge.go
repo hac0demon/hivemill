@@ -384,17 +384,26 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 		"with one fenced JSON block:\n%s", name, run.Task, run.PRURL, rel, verdictShape)
 	var v *Verdict
 	var lastErr error
+	var winOut, winCost string
 	for attempt := 1; attempt <= 2; attempt++ {
 		p := prompt
 		if attempt == 2 && lastErr != nil {
 			p = fmt.Sprintf("%s\n\nYour previous answer was invalid: %s.\nEnd with one fenced JSON block: %s", prompt, lastErr.Error(), verdictShape)
 		}
 		var argv []string
+		var costPath, lastMsg string
 		switch jrt {
 		case RuntimeAgy:
 			argv = []string{"agy", "-p", p, "--model", AgyModelID(model, effort), "--effort", effort, "--mode", "plan", "--sandbox", "--output-format", "json"}
+			// agy reports tokens in its JSON envelope and USD in the statusLine payload: capture both (cliusage.go).
+			ca, cp := AgyCostCapture(r.Env.Home, fmt.Sprintf("%s-a%d", name, attempt))
+			costPath = cp
+			argv = append(argv, ca...)
 		case RuntimeCodex:
-			argv = []string{"codex", "exec", "-s", "read-only", "--approve-for-me", "--enable", "hooks", "--dangerously-bypass-hook-trust"}
+			// --json prints the turn's events (usage included) and -o keeps the final message for the verdict.
+			lastMsg = filepath.Join(r.Env.Home, "tmp", "codex-judge", fmt.Sprintf("%s-a%d.txt", safeName(name), attempt))
+			_ = os.MkdirAll(filepath.Dir(lastMsg), 0o700)
+			argv = []string{"codex", "exec", "-s", "read-only", "--approve-for-me", "--enable", "hooks", "--dangerously-bypass-hook-trust", "--json", "-o", lastMsg}
 			if m := CodexModelArg(model); m != "" {
 				argv = append(argv, "-m", m)
 			}
@@ -410,22 +419,32 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 		default:
 			argv = []string{"pi", "-p", p, "--model", strings.TrimPrefix(model, "local/")}
 		}
-		var envSlice []string
+		// The judge is a user command: it needs the user's env (HOME, PATH, model keys) plus the run marker. Passing only the
+		// marker left agy without HOME (its log dir failed) and omp without ~/.omp, which is why a judge could hang.
+		envSlice := os.Environ()
 		for k, val := range judgeEnv(run) {
 			envSlice = append(envSlice, k+"="+val)
 		}
 		rc, out := r.Tools.Sh(run.Worktree, judgeTimeout(r), envSlice, argv...)
+		// The judge spent its tokens whether or not the answer parsed: record the run's usage even on an invalid verdict.
+		winOut, winCost = out, costPath
 		if rc != 0 {
 			lastErr = fmt.Errorf("%s exited %d: %s", jrt, rc, firstLine(out))
 			continue
 		}
 		text := unwrapHeadlessText(out)
+		if lastMsg != "" {
+			if b, err := os.ReadFile(lastMsg); err == nil && strings.TrimSpace(string(b)) != "" {
+				text = string(b) // codex --json: the final message, not the event stream
+			}
+		}
 		parsed, perr := ParseVerdict(text)
 		if perr == nil && parsed.Verdict == VerdictMerge {
 			perr = r.mergeChangeCheck(run, parsed)
 		}
 		if perr == nil {
 			v = parsed
+			winOut, winCost = out, costPath
 			break
 		}
 		lastErr = perr
@@ -439,6 +458,12 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 	}
 	sid := uuid4()
 	_ = r.Store.AddSession(Session{SID: sid, Task: run.Task, Role: "judge", Agent: name, Model: model, Effort: effort, Started: nowISO()})
+	// The judge's spend is recorded even when its verdict is invalid: a headless runtime reports tokens (and USD where it
+	// does), and caps.go counts the row so judge_budget_usd sees endpoint and CLI judges too.
+	if u := cliUsageFor(jrt, winOut, winCost, run.Task, "judge", model); u != nil {
+		u.SID = sid
+		_ = r.Store.PutUsage(*u)
+	}
 	return r.RecordVerdict(run, v, sid, name)
 }
 
