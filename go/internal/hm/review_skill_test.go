@@ -88,3 +88,36 @@ func TestWorktreeSkillRan(t *testing.T) {
 		t.Fatal("another skill matched code-review")
 	}
 }
+
+// omp and pi have no slash commands: they load a skill's instructions, so a session log that names the skill's SKILL.md
+// (or its skill:// URL) counts as the skill having run in this round.
+func TestSessionSkillRead(t *testing.T) {
+	home := t.TempDir()
+	sid := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	dir := filepath.Join(home, ".omp", "agent", "sessions", "-wt")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	read := `{"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"# Code review\nRead /home/main/.claude/skills/code-review/SKILL.md before reviewing."}]}}`
+	if err := os.WriteFile(filepath.Join(dir, "2026-01-01T00-00-00-000Z_"+sid+".jsonl"), []byte(read+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{Env: Env{UserHome: home}}
+	since := time.Now().Add(-time.Minute)
+	if !r.sessionSkillRan(sid, since, "code-review") {
+		t.Fatal("the loaded code-review SKILL.md was not seen")
+	}
+	if r.sessionSkillRan(sid, since, "h-reason") {
+		t.Fatal("another skill's read matched code-review")
+	}
+	url := filepath.Join(home, ".pi", "agent", "sessions", "-wt")
+	if err := os.MkdirAll(url, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(url, "2026-01-01T00-00-00-000Z_"+sid+".jsonl"), []byte(`{"type":"message","message":{"content":"read skill://code-review"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !r.sessionSkillRan(sid, since, "code-review") {
+		t.Fatal("the skill:// URL read was not seen")
+	}
+}

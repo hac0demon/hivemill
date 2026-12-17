@@ -301,7 +301,8 @@ func sessionSkillFiles(skill string, files []string, since time.Time) bool {
 }
 
 // sessionSkillIn reports whether a session log ran the named skill: the skill-prompt content names it in quotes
-// after invoked the, which JSON decoding turns into plain quotes.
+// after invoked the, which JSON decoding turns into plain quotes. omp and pi have no slash commands, so a session that
+// loaded the skill's own instructions (its SKILL.md path or skill://<name>) counts as the skill having run.
 func sessionSkillIn(skill, text string) bool {
 	quoted := string('"') + skill + string('"')
 	for _, line := range strings.Split(text, "\n") {
@@ -313,7 +314,7 @@ func sessionSkillIn(skill, text string) bool {
 			return true
 		}
 	}
-	return false
+	return strings.Contains(text, skill+"/SKILL.md") || strings.Contains(text, "skill://"+skill)
 }
 
 // reviewedBefore reports whether an earlier round of run had a decided gate on head whose /code-review ran in that
