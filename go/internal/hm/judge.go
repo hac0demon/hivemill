@@ -366,6 +366,16 @@ func (r *Runner) StartJudge(run *Run) error {
 	return err
 }
 
+// judgeTimeout is judge_timeout_s (default 720 s): a headless judge on a local endpoint needs longer than a cloud call,
+// and a 67 KB packet with a local model does not finish inside ten minutes.
+func judgeTimeout(r *Runner) time.Duration {
+	s := cfgInt(r.Store, "judge_timeout_s")
+	if s <= 0 {
+		s = 720
+	}
+	return time.Duration(s) * time.Second
+}
+
 func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packet string, risky bool, why string) error {
 	r.recordPrompt(run, "judge", "judge", packet)
 	r.printf("JUDGE %s: %s (%s %s, effort %s%s)\n", run.Task, name, jrt, model, effort, riskNote(risky, why))
@@ -404,7 +414,7 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 		for k, val := range judgeEnv(run) {
 			envSlice = append(envSlice, k+"="+val)
 		}
-		rc, out := r.Tools.Sh(run.Worktree, 10*time.Minute, envSlice, argv...)
+		rc, out := r.Tools.Sh(run.Worktree, judgeTimeout(r), envSlice, argv...)
 		if rc != 0 {
 			lastErr = fmt.Errorf("%s exited %d: %s", jrt, rc, firstLine(out))
 			continue

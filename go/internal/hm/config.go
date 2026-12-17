@@ -46,6 +46,7 @@ var Defaults = map[string]string{
 	"gate_max_blocks":     "3",    // Stop-hook blocks per round, then the stop is allowed and the task is FAIL for the owner (gate_hold_blocks below it holds first)
 	"gate_hold_blocks":    "2",    // Stop-hook blocks per round, then the run is held for the boss; at or above gate_max_blocks: no hold
 	"gate_wait_s":         "900",  // wait for a test slot before leaving the affected tests to CI
+	"judge_timeout_s":     "720",  // a headless judge call: seconds before it counts as a timeout (local endpoints need more than a cloud call)
 	"judge_rounds_max":    "2",    // judge REJECT rounds before FAIL
 	"ci_rounds_max":       "3",    // red-CI rounds sent back to the session before FAIL
 	"local_ci_timeout_s":  "3600", // fallback when a project has no positive gate_timeout_s

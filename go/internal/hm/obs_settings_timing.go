@@ -44,6 +44,7 @@ func (r consoleNumberRule) help() string {
 // reviewTimingRules are the effective settings the Review timing form may change.
 // gate_wait_s is legacy: the current runner does not read it.
 var reviewTimingRules = map[string]consoleNumberRule{
+	"judge_timeout_s":    {60, 7200, "either"},
 	"local_ci_timeout_s": {60, 86400, "down"},
 	"ci_poll_s":          {30, 3600, "either"},
 	"ci_queue_max_min":   {1, 1440, "down"},
