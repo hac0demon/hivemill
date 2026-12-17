@@ -98,6 +98,7 @@ type Run struct {
 	LongResumed       string `json:",omitempty"`
 	LongOutage        string `json:",omitempty"`
 	HookStarted       string `json:",omitempty"` // when the gate hook that has not returned yet began (idleWatch)
+	StopHookAt        string `json:",omitempty"` // when the runner ran the stop path itself (a session that ended without its hook)
 	RescuedHead       string `json:",omitempty"` // the PR head last taken to evaluation without a gate pass
 	BlockHead         string `json:",omitempty"` // the head the gate last blocked: followPushedHead leaves it
 	Diverged          string `json:",omitempty"` // why a working run's worktree does not hold its new PR head

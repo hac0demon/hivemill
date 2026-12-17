@@ -1171,8 +1171,17 @@ func (r *Runner) GateHook(in io.Reader, out io.Writer) error {
 		return err
 	}
 	r.noteSession(run, h.SessionID, r.Env.Actor)
-	// Saved before the checks, so a hook that is killed leaves its start behind: idleWatch reads it.
-	run.HookStarted, run.IdleSince = nowISO(), ""
+	return r.gateStop(run, h, out)
+}
+
+// gateStop is the gate for a session's stop. The Stop hook (GateHook) and the runner-side fallback for a session that
+// ended without one (advanceFinishedSession) both call it: it runs the gate, advances the run to Gated on a pass, blocks
+// the session on problems, and defers while the session is mid-work. out receives the decision the hook returns to the
+// agent; the fallback passes io.Discard. The caller holds the task lock.
+func (r *Runner) gateStop(run *Run, h HookInput, out io.Writer) error {
+	// Saved before the checks, so a hook that is killed leaves its start behind: idleWatch reads it. StopHookAt keeps the
+	// fallback to one stop per session end.
+	run.HookStarted, run.IdleSince, run.StopHookAt = nowISO(), "", nowISO()
 	_ = r.Store.PutRun(run)
 	defer func() {
 		run.HookStarted = ""

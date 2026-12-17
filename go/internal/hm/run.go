@@ -1135,6 +1135,9 @@ func (r *Runner) Advance(task string, list []Terminal, listed bool) (string, err
 		if r.followPushedHead(run, list) {
 			break
 		}
+		if listed && r.advanceFinishedSession(run, list) { // the session ended without its Stop hook: gate it now
+			break
+		}
 		if !listed || !r.workingLimit(run, time.Now()) { // sessions that cannot be listed are never failed on time
 			r.idleWatch(run, list)
 		}
@@ -1450,6 +1453,41 @@ func (r *Runner) failUnlessRescued(run *Run, reason string) {
 	r.Close(run.Agent)
 }
 
+// finishedWithoutStop reports whether a Working run's session ended without a Stop hook: its terminal is finished
+// ("done", the program exited) and the runner has not run the stop path for this session end yet.
+func (r *Runner) finishedWithoutStop(run *Run, list []Terminal) bool {
+	if run.State != Working || run.Agent == "" || run.StopHookAt != "" {
+		return false
+	}
+	for _, t := range list {
+		if t.Name == run.Agent && t.State == "live" && t.Status == "done" {
+			return true
+		}
+	}
+	return false
+}
+
+// advanceFinishedSession is the runner-side Stop hook: a session whose runtime never reported a stop (no hook file, or an
+// omp/pi session that exited instead of stopping) is gated as the hook would have gated it, and a gate that defers
+// relaunches the session, so the run does not sit Working forever. It returns whether it acted.
+func (r *Runner) advanceFinishedSession(run *Run, list []Terminal) bool {
+	if !r.finishedWithoutStop(run, list) {
+		return false
+	}
+	sid := r.sessionID(run.Task, run.Agent)
+	if err := r.gateStop(run, HookInput{SessionID: sid}, io.Discard); err != nil {
+		return false
+	}
+	if run.State != Working { // a pass moved it to Gated, or the gate finished the run
+		return true
+	}
+	// deferred (no PR or no findings.json yet): relaunch the session as a lost one is relaunched
+	if err := r.resumeSession(run, run.Agent, "The factory restarted your session after it ended without its Stop hook: continue your role steps from where you were."); err == nil {
+		run.Resumes++
+	}
+	return true
+}
+
 // idleWatch nudges a task session that sits idle with no PR for 15 minutes (it stopped mid-work, e.g. while a
 // background review was running); after a second idle spell the run is FAIL "stalled". A session with a running
 // workflow or background job, or a fresh transcript, is busy. A running gate hook is not idleness: a session whose hook
@@ -1465,7 +1503,7 @@ func (r *Runner) idleWatch(run *Run, list []Terminal) {
 		return
 	}
 	if !idle { // a session that works on has left its hook behind; its next stop records a new start
-		run.HookStarted = ""
+		run.HookStarted, run.StopHookAt = "", ""
 	}
 	started, err := time.Parse(time.RFC3339, run.HookStarted)
 	if err == nil && time.Since(started) < gateHookTimeout {

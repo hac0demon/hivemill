@@ -45,3 +45,35 @@ func TestRenderOmpWorkspace(t *testing.T) {
 		t.Fatalf("judge hook file is not the judge one:\n%s", jb)
 	}
 }
+
+// A session that ended without its Stop hook (its terminal is "done") is gated by the runner itself, once per session
+// end. An idle terminal is waiting at its prompt, and a lost one goes to the resume path instead.
+func TestFinishedWithoutStop(t *testing.T) {
+	r := &Runner{}
+	run := &Run{Task: "T-1", Agent: "claude-coder-t-1", State: Working}
+	done := []Terminal{{Name: run.Agent, State: "live", Status: "done"}}
+	if !r.finishedWithoutStop(run, done) {
+		t.Fatal("a finished session was not seen")
+	}
+	for _, st := range []string{"idle", "working"} {
+		if r.finishedWithoutStop(run, []Terminal{{Name: run.Agent, State: "live", Status: st}}) {
+			t.Fatalf("%s terminal treated as a finished session", st)
+		}
+	}
+	run.StopHookAt = nowISO()
+	if r.finishedWithoutStop(run, done) {
+		t.Fatal("a second stop for the same session end")
+	}
+	run.StopHookAt = ""
+	run.State = Gated
+	if r.finishedWithoutStop(run, done) {
+		t.Fatal("a run that is not working was advanced")
+	}
+	run.State = Working
+	if r.finishedWithoutStop(run, []Terminal{{Name: "other", State: "live", Status: "done"}}) {
+		t.Fatal("another session terminal matched")
+	}
+	if r.finishedWithoutStop(run, []Terminal{{Name: run.Agent, State: "gone", Status: "done"}}) {
+		t.Fatal("a lost terminal took the gate path instead of the resume path")
+	}
+}
