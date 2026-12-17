@@ -797,3 +797,47 @@ func TestPytestFullSuiteRule(t *testing.T) {
 		}
 	}
 }
+
+// Maven wrapper scripts source /etc/mavenrc and $HOME/.mavenrc by convention (mvnw lines 34-45). A missing rc runs
+// nothing and a $HOME one is the user's own configuration, so the guard allows both; any other missing source runs
+// nothing too, while a dynamic non-rc source is still refused.
+func TestGuardAllowsMavenRcSources(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "mvnw.sh", "#!/bin/sh\nif [ -f /etc/mavenrc ] ; then\n  . /etc/mavenrc\nfi\n"+
+		"if [ -f \"$HOME/.mavenrc\" ] ; then\n  . \"$HOME/.mavenrc\"\nfi\n")
+	writeFile(t, dir, "missing.sh", "#!/bin/sh\n. ./no-such-file\n")
+	writeFile(t, dir, "other.sh", "#!/bin/sh\n. \"$HOME/.foo-rc\"\n")
+	for _, c := range []struct {
+		cmd     string
+		blocked bool
+		why     string
+	}{
+		{"sh mvnw.sh", false, ""},
+		{". ./mvnw.sh", false, ""},
+		{"sh missing.sh", false, ""},
+		{"sh other.sh", true, "dynamic script path"},
+	} {
+		err := Check(c.cmd, dir, "coder", false)
+		if c.blocked != (err != nil) {
+			t.Errorf("%q: err = %v, blocked want %v", c.cmd, err, c.blocked)
+			continue
+		}
+		if c.why != "" && !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%q: err = %q, want it to name %q", c.cmd, err, c.why)
+		}
+	}
+}
+
+// A Maven wrapper is trusted by name (like heavy): its JDK lookup lines are not judged, and a wrapper with another name
+// is still read.
+func TestGuardTrustsMavenWrapperByName(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "mvnw", "#!/bin/sh\nJAVA_HOME=`java-config --jre-home`\nexec java -classpath x org.apache.maven.wrapper.MavenWrapperMain \"$@\"\n")
+	writeFile(t, dir, "other-wrapper", "#!/bin/sh\nJAVA_HOME=`java-config --jre-home`\n")
+	if err := Check("./mvnw -q -pl spring-boot-data-kv -am -DskipTests compile", dir, "coder", false); err != nil {
+		t.Errorf("./mvnw blocked: %v", err)
+	}
+	if err := Check("sh other-wrapper", dir, "coder", false); err == nil {
+		t.Errorf("sh other-wrapper allowed, want the dynamic word refused")
+	}
+}

@@ -758,7 +758,7 @@ func (a *Analyzer) priv(words []string, depth int, piped bool, hstrs []string) e
 			return a.soft(a.script(strings.Join(rest, " "), depth+1))
 		}
 	case (name == "source" || name == ".") && len(rest) > 0:
-		return a.soft(a.file(rest[0], depth))
+		return a.soft(a.sourceFile(rest[0], depth))
 	case interpreterFull(name):
 		return a.interpPriv(name, rest)
 	}

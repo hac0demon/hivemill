@@ -860,7 +860,7 @@ func (a *Analyzer) cmd(words []string, depth int, piped, inLoose bool, hstrs, en
 		}
 	case name == "source" || name == ".":
 		if len(rest) > 0 {
-			if err := a.file(rest[0], depth); err != nil {
+			if err := a.sourceFile(rest[0], depth); err != nil {
 				return err
 			}
 		}
@@ -1468,8 +1468,50 @@ func (a *Analyzer) read(path string) (string, error) {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n"), nil
 }
 
+// sourceFile reads a sourced file. A path that does not exist runs nothing (the shell reports "No such file"), so it is
+// not refused; a dynamic or unreadable one is still inspected or blocked. Maven wrapper scripts source /etc/mavenrc and
+// $HOME/.mavenrc by convention (mvnw lines 34-45), and that rc file is configuration, not code to inspect.
+func (a *Analyzer) sourceFile(path string, depth int) error {
+	if mavenRC(path) {
+		return nil
+	}
+	if !IsDynamic(path, true) {
+		p := expandUser(path)
+		if !strings.HasPrefix(p, "/") {
+			p = pyJoin(a.Cwd, p)
+		}
+		if _, err := os.Stat(p); os.IsNotExist(err) {
+			return nil
+		}
+	}
+	return a.file(path, depth)
+}
+
+// mavenWrapper reports whether path names a Maven wrapper script (mvnw, mvn, mvnw.cmd). The wrapper only locates the JDK
+// (java-config --jre-home, /usr/libexec/java_home) and runs the maven goals in its arguments, so its own text is not
+// judged; the arguments are still judged as a maven command.
+func mavenWrapper(path string) bool {
+	switch filepath.Base(strings.TrimSpace(path)) {
+	case "mvnw", "mvn", "mvnw.cmd":
+		return true
+	}
+	return false
+}
+
+// mavenRC reports whether path is a Maven rc file the wrapper sources by convention.
+func mavenRC(path string) bool {
+	switch strings.TrimSpace(path) {
+	case "/etc/mavenrc", "$HOME/.mavenrc", "${HOME}/.mavenrc", "~/.mavenrc":
+		return true
+	}
+	return false
+}
+
 // file is a port of Analyzer.file.
 func (a *Analyzer) file(path string, depth int) error {
+	if mavenWrapper(path) {
+		return nil
+	}
 	if IsDynamic(path, true) {
 		return blockf("dynamic script path " + pyRepr(path))
 	}
@@ -1516,6 +1558,9 @@ func pathWithin(p, dir string) bool {
 
 // execPath is a port of Analyzer.exec_path: a path run as a command whose first line is a sh-family shebang is read.
 func (a *Analyzer) execPath(path string, depth int) error {
+	if mavenWrapper(path) {
+		return nil
+	}
 	p := expandUser(path)
 	if !strings.HasPrefix(p, "/") {
 		p = pyJoin(a.Cwd, p)
