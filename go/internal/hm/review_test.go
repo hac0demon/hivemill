@@ -1,6 +1,7 @@
 package hm
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -279,5 +280,199 @@ func TestHaftGatherReadsAndDegrades(t *testing.T) {
 	hw = gatherHaft(r, ReviewOpts{HaftDir: t.TempDir()}, now)
 	if !hw.Unread {
 		t.Fatalf("expected Unread=true on haft failure: %+v", hw)
+	}
+}
+
+func TestScoreItemTable(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	lastOwner := now.Add(-48 * time.Hour)
+
+	cases := []struct {
+		name     string
+		cand     reviewCandidate
+		hf       haftDecisionFacts
+		wantTier string
+		minScore int
+		wantTerm string
+	}{
+		{
+			name: "T0 owner boundary with guard test",
+			cand: reviewCandidate{
+				OwnerBoundary:                true,
+				ChangedProtectionOrGuardTest: true,
+				At:                           now.Add(-time.Hour),
+			},
+			wantTier: "T0",
+			minScore: 80,
+			wantTerm: "ownerBoundary",
+		},
+		{
+			name: "T1 budget without reason scores +10 confidenceGap and +10 money",
+			cand: reviewCandidate{
+				IsBudgetOrMoneyCfg: true,
+				USDDelta:           13,
+				NeedsReason:        true,
+				Reason:             "",
+				At:                 now.Add(-time.Hour),
+			},
+			wantTier: "T1",
+			minScore: 33, // 13+10 money + 2 age + 10 confidenceGap = 35
+			wantTerm: "confidenceGap",
+		},
+		{
+			name: "T1 budget with reason scores 20 less than without reason",
+			cand: reviewCandidate{
+				IsBudgetOrMoneyCfg: true,
+				USDDelta:           13,
+				NeedsReason:        true,
+				Reason:             "T-0001 needs a 25-minute judge",
+				At:                 now.Add(-time.Hour),
+			},
+			wantTier: "T1",
+			minScore: 15,
+			wantTerm: "money",
+		},
+		{
+			name: "T2 boss merge",
+			cand: reviewCandidate{
+				IsBossMerge:   true,
+				AffectedTasks: 1,
+				At:            now.Add(-time.Hour),
+			},
+			wantTier: "T2",
+			minScore: 7,
+			wantTerm: "blast",
+		},
+		{
+			name: "T3 haft congruence 1 and drift",
+			cand: reviewCandidate{
+				Kind: "haft",
+				At:   now.Add(-time.Hour),
+			},
+			hf: haftDecisionFacts{
+				HasCongruence: true,
+				MinCongruence: 1,
+				DriftCount:    1,
+			},
+			wantTier: "T3",
+			minScore: 20,
+			wantTerm: "drift",
+		},
+		{
+			name: "T4 routine reserve",
+			cand: reviewCandidate{
+				Kind:          "boss-decision",
+				AffectedTasks: 1,
+				At:            now.Add(-time.Hour),
+			},
+			wantTier: "T4",
+			minScore: 5,
+			wantTerm: "blast",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tier, _, score, why := scoreItem(tc.cand, tc.hf, now, lastOwner)
+			if tier != tc.wantTier {
+				t.Fatalf("tier = %s, want %s", tier, tc.wantTier)
+			}
+			if score < tc.minScore {
+				t.Fatalf("score = %d, want >= %d (why=%+v)", score, tc.minScore, why)
+			}
+			found := false
+			for _, w := range why {
+				if w.Term == tc.wantTerm {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("why %+v missing term %q", why, tc.wantTerm)
+			}
+		})
+	}
+}
+
+func TestRunnerReviewFixturesAndAck(t *testing.T) {
+	r, sq := testRunner(t, "")
+	_ = sq.SetCfg("auto_revert", "on")
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Seed 5 decisions: T0 owner-boundary, T1 budget, T2 boss merge, T3 haft congruence 1 + drift, T4 routine reserve.
+	writeBossEvent(t, r, now.Add(-5*time.Hour), "boss.decision", "T-0010", map[string]any{
+		"command": "guard rule", "by": BossName, "reason": "zz-test guard tweak",
+	})
+	writeBossEvent(t, r, now.Add(-4*time.Hour), "boss.decision", "T-0011", map[string]any{
+		"command": "task budget", "by": BossName, "old": 5.0, "new": 18.0, "reason": "zz-test needs 25-minute judge",
+	})
+	writeBossEvent(t, r, now.Add(-3*time.Hour), "boss.decision", "T-0012", map[string]any{
+		"command": "merge", "by": BossName, "reason": "zz-test tier hold approved",
+	})
+	writeBossEvent(t, r, now.Add(-2*time.Hour), "boss.decision", "T-0013", map[string]any{
+		"command": "task update --reserve", "by": BossName, "reason": "zz-test owner finishes by hand",
+	})
+
+	r.Tools.Sh = func(_ string, _ time.Duration, _ []string, argv ...string) (int, string) {
+		switch {
+		case argv[1] == "decision" && argv[2] == "governing-set":
+			return 0, `{"sets":[{"subject_ref":"T-0014","current_decisions":[{"decision_id":"dec-t3","decision_title":"Use X","status":"active","decision_subject_ref":"T-0014"}]}]}`
+		case argv[1] == "drift" && argv[2] == "events":
+			return 0, `{"events":[{"decision_id":"dec-t3"}]}`
+		case argv[1] == "check":
+			return 0, `{"stale":[],"drifted":[],"unassessed":[]}`
+		case argv[1] == "change" && argv[2] == "case":
+			return 0, `{"choice_result":{"reason":"good"},"evidence_item_refs":["ev-1"],"derived_at":"2026-12-18T10:00:00Z"}`
+		case argv[1] == "evidence" && argv[2] == "path":
+			return 0, `{"evidence":{"id":"ev-1","verdict":"supports","congruence_level":1,"valid_until":"2027-03-31"},"currentness_window":{"status":"current"}}`
+		}
+		return 1, ""
+	}
+
+	rev, err := r.Review(ReviewOpts{HaftDir: t.TempDir(), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rev.Items) != 5 {
+		t.Fatalf("got %d items, want 5: %+v", len(rev.Items), rev.Items)
+	}
+	wantTiers := []string{"T0", "T1", "T2", "T3", "T4"}
+	for i, wt := range wantTiers {
+		if rev.Items[i].Tier != wt {
+			t.Errorf("item %d tier = %s, want %s (id=%s)", i, rev.Items[i].Tier, wt, rev.Items[i].ID)
+		}
+	}
+
+	// Verify JSON shape.
+	b, err := json.Marshal(rev)
+	if err != nil || !json.Valid(b) {
+		t.Fatalf("invalid json: %v", err)
+	}
+
+	// Boss cannot ack T0 without owner words, but can ack T4.
+	if err := sq.AgentLive(BossName, BossName, BossName, "", "", "deepseek-v4.1-flash", "sid-1", "/tmp", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	r.Env.Actor = BossName
+	if _, err := r.ReviewAck(rev.Items[0].ID, "ok", now); err == nil {
+		t.Fatal("boss should not ack T0 without owner words")
+	}
+	if _, err := r.ReviewAck(rev.Items[4].ID, "routine", now); err != nil {
+		t.Fatalf("boss ack T4 failed: %v", err)
+	}
+
+	// Default Review hides acked T4; All=true shows it.
+	rev2, err := r.Review(ReviewOpts{HaftDir: t.TempDir(), Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rev2.Items) != 4 {
+		t.Fatalf("after ack got %d items, want 4", len(rev2.Items))
+	}
+	revAll, err := r.Review(ReviewOpts{HaftDir: t.TempDir(), All: true, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(revAll.Items) != 5 {
+		t.Fatalf("with All=true got %d items, want 5", len(revAll.Items))
 	}
 }

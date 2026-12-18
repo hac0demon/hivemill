@@ -12,8 +12,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"factory/go/internal/shlex"
 )
@@ -1176,4 +1178,364 @@ func boolInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+func tierRank(tier string) int {
+	switch tier {
+	case "T0":
+		return 0
+	case "T1":
+		return 1
+	case "T2":
+		return 2
+	case "T3":
+		return 3
+	default:
+		return 4
+	}
+}
+
+// scoreItem deterministically assigns a tier (T0..T4), integer score (0-100), and explainable scoring terms.
+func scoreItem(c reviewCandidate, hf haftDecisionFacts, now, lastOwnerSaid time.Time) (tier, tierName string, score int, why []ReviewWhy) {
+	switch {
+	case c.OwnerBoundary || (c.Kind == "haft" && (hf.OperatorRequired || hf.MissingExplicitSubject)):
+		tier, tierName = "T0", "owner-boundary"
+	case c.IsBudgetOrMoneyCfg || c.T3AutoMerge || c.NonRevertibleMerge:
+		tier, tierName = "T1", "money"
+	case (c.IsJudgeMerge && c.RiskyOrT3) || c.IsBossMerge || c.IsMergeNote || c.IsOwnerProposalAsk:
+		tier, tierName = "T2", "risky-merge"
+	case (hf.HasCongruence && hf.MinCongruence < 2) || hf.Status == "refresh_due" || hf.RefreshDueClaims > 0 ||
+		hf.DriftCount > 0 || hf.Expired || hf.NonSupporting || hf.InStale || hf.InDrifted || hf.InUnassessed || c.HaftDegradedDiagnostic:
+		tier, tierName = "T3", "evidence-debt"
+	default:
+		tier, tierName = "T4", "routine"
+	}
+
+	add := func(term string, pts int) {
+		if pts <= 0 {
+			return
+		}
+		why = append(why, ReviewWhy{Term: term, Points: pts})
+		score += pts
+	}
+
+	if tier == "T0" {
+		pts := 60
+		if c.ChangedProtectionOrGuardTest {
+			pts += 20
+		}
+		add("ownerBoundary", pts)
+	}
+
+	moneyPts := min(20, int(math.Round(math.Abs(c.USDDelta))))
+	if c.UnpricedSpend || (c.IsBudgetOrMoneyCfg && strings.TrimSpace(c.Reason) == "") {
+		moneyPts += 10
+	}
+	add("money", moneyPts)
+
+	fileSet := map[string]bool{}
+	for _, f := range c.AffectedFiles {
+		if f != "" {
+			fileSet[f] = true
+		}
+	}
+	for _, f := range hf.AffectedFiles {
+		if f != "" {
+			fileSet[f] = true
+		}
+	}
+	blastPts := min(10, 2*len(fileSet)) + min(15, 5*c.AffectedTasks)
+	add("blast", blastPts)
+
+	if c.NoRevertPath {
+		add("irreversibility", 15)
+	}
+
+	evidPts := 0
+	if hf.HasCongruence && hf.MinCongruence < 2 {
+		evidPts += 10
+	}
+	if hf.Expired {
+		evidPts += 10
+	}
+	if hf.InStale || hf.InDrifted || hf.InUnassessed {
+		evidPts += 10
+	}
+	add("evidence", evidPts)
+
+	driftPts := 0
+	if hf.DriftCount > 0 {
+		driftPts += 10
+	}
+	if hf.ScopeRepairHint != "" {
+		driftPts += 10
+	}
+	add("drift", driftPts)
+
+	if hf.HasConflict || hf.HasOverlap {
+		add("conflict", 15)
+	}
+
+	if !c.At.IsZero() && !now.IsZero() {
+		since := c.At
+		if !lastOwnerSaid.IsZero() && c.At.After(lastOwnerSaid) {
+			since = lastOwnerSaid
+		}
+		days := max(0, int(now.Sub(since)/(24*time.Hour)))
+		add("age", min(10, days))
+	}
+
+	if (c.NeedsReason && utf8.RuneCountInString(strings.TrimSpace(c.Reason)) < 12) || c.JudgeVerdictInvalid {
+		add("confidenceGap", 10)
+	}
+
+	if score > 100 {
+		score = 100
+	}
+	return tier, tierName, score, why
+}
+
+// Review returns the ranked, read-only decision-review queue.
+func (r *Runner) Review(opts ReviewOpts) (Review, error) {
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rev := Review{
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+		Items:       []ReviewItem{},
+	}
+	hw := gatherHaft(r, opts, now)
+	if hw.Unread {
+		rev.Haft = "unread"
+	} else if hw.Configured {
+		rev.Haft = "ok"
+	}
+
+	candidates, lastOwnerSaid, reviewed := r.gatherCandidates(hw)
+	if hw.Unread && len(candidates) == 0 && opts.From.IsZero() {
+		candidates = append(candidates, reviewCandidate{
+			ID:                     "haft-unread",
+			Kind:                   "haft",
+			Subject:                "haft",
+			Summary:                "haft governance data unread",
+			Decision:               "haft could not be read from " + or(opts.HaftDir, r.Env.Home),
+			Action:                 "run `haft check --json` from the factory home",
+			Reversible:             true,
+			HaftDegradedDiagnostic: true,
+			Evidence:               []ReviewEvidence{{Ref: "haft: unread", Source: "haft"}},
+		})
+	}
+
+	for _, c := range candidates {
+		if opts.Project != "" && c.Project != opts.Project && c.Subject != opts.Project {
+			continue
+		}
+		if !opts.From.IsZero() && (c.At.IsZero() || c.At.Before(opts.From)) {
+			continue
+		}
+		if !opts.To.IsZero() && (c.At.IsZero() || !c.At.Before(opts.To)) {
+			continue
+		}
+
+		var hf haftDecisionFacts
+		if c.Kind == "haft" {
+			decID := strings.TrimPrefix(c.ID, "haft-")
+			if f, ok := hw.ByDecision[decID]; ok {
+				hf = f
+			}
+		} else if list := hw.BySubject[c.Subject]; len(list) > 0 {
+			hf = list[0]
+		}
+
+		tier, tierName, score, why := scoreItem(c, hf, now, lastOwnerSaid)
+		ev := slices.Clone(c.Evidence)
+		if c.Kind != "haft" && hf.DecisionID != "" {
+			ev = append(ev, ReviewEvidence{Ref: hf.DecisionID, Source: "haft", Detail: hf.Status})
+			ev = append(ev, hf.EvidenceDetails...)
+		}
+		if hw.Unread {
+			hasUnread := false
+			for _, e := range ev {
+				if e.Ref == "haft: unread" {
+					hasUnread = true
+					break
+				}
+			}
+			if !hasUnread {
+				ev = append(ev, ReviewEvidence{Ref: "haft: unread", Source: "haft"})
+			}
+		}
+
+		revAt := reviewed[c.ID]
+		isReviewed := false
+		if revAt != "" {
+			if rt, err := time.Parse(time.RFC3339, revAt); err == nil && (c.At.IsZero() || !c.At.After(rt)) {
+				isReviewed = true
+			}
+		}
+		if isReviewed && !opts.All {
+			continue
+		}
+
+		atStr := ""
+		if !c.At.IsZero() {
+			atStr = c.At.UTC().Format(time.RFC3339)
+		}
+		rev.Items = append(rev.Items, ReviewItem{
+			ID:         c.ID,
+			Tier:       tier,
+			TierName:   tierName,
+			Score:      score,
+			Kind:       c.Kind,
+			Subject:    c.Subject,
+			Project:    c.Project,
+			Summary:    c.Summary,
+			At:         atStr,
+			Why:        why,
+			Decision:   c.Decision,
+			Reason:     c.Reason,
+			Evidence:   ev,
+			Action:     c.Action,
+			Reversible: c.Reversible,
+			Reviewed:   isReviewed,
+			ReviewedAt: revAt,
+			Links:      c.Links,
+			atTime:     c.At,
+		})
+	}
+
+	sort.Slice(rev.Items, func(i, j int) bool {
+		a, b := rev.Items[i], rev.Items[j]
+		if ta, tb := tierRank(a.Tier), tierRank(b.Tier); ta != tb {
+			return ta < tb
+		}
+		if a.Score != b.Score {
+			return a.Score > b.Score
+		}
+		if !a.atTime.Equal(b.atTime) {
+			if a.atTime.IsZero() {
+				return false
+			}
+			if b.atTime.IsZero() {
+				return true
+			}
+			return a.atTime.Before(b.atTime) // older first
+		}
+		return a.ID < b.ID
+	})
+
+	if opts.Limit > 0 && len(rev.Items) > opts.Limit {
+		rev.Items = rev.Items[:opts.Limit]
+	}
+	return rev, nil
+}
+
+// Line formats one ReviewItem as a single line for Digest and Brief.
+func (item ReviewItem) Line() string {
+	at := "-"
+	if !item.atTime.IsZero() {
+		at = item.atTime.Format("2006-01-02 15:04")
+	} else if item.At != "" {
+		at = item.At
+	}
+	rev := "no"
+	if item.Reversible {
+		rev = "yes"
+	}
+	return fmt.Sprintf("[%s %s] score %d: %s (%s) why: %s, reversible: %s — action: %s",
+		item.Tier, item.TierName, item.Score, item.Summary, at, item.whyText(), rev, item.Action)
+}
+
+// Block formats one ReviewItem as a 4-line CLI block.
+func (item ReviewItem) Block(idx int) string {
+	at := "-"
+	if !item.atTime.IsZero() {
+		at = item.atTime.Format("2006-01-02 15:04")
+	} else if item.At != "" {
+		at = item.At
+	}
+	rev := "no"
+	if item.Reversible {
+		rev = "yes"
+	}
+	var evParts []string
+	for _, e := range item.Evidence {
+		if e.Detail != "" {
+			evParts = append(evParts, fmt.Sprintf("%s (%s)", e.Ref, e.Detail))
+		} else {
+			evParts = append(evParts, e.Ref)
+		}
+	}
+	if len(evParts) == 0 {
+		evParts = append(evParts, "none")
+	}
+	dec := item.Decision
+	if item.Reason != "" {
+		dec += ": " + item.Reason
+	}
+	return fmt.Sprintf("%d. [%s %s] %s (%s) why: %s, reversible: %s\n   decision: %s\n   evidence: %s.\n   action: %s",
+		idx, item.Tier, item.TierName, item.Summary, at, item.whyText(), rev, dec, strings.Join(evParts, "; "), item.Action)
+}
+
+func (item ReviewItem) whyText() string {
+	if len(item.Why) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(item.Why))
+	for _, w := range item.Why {
+		parts = append(parts, fmt.Sprintf("%s %d", w.Term, w.Points))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// ReviewAck marks a decision-review item as reviewed so it is hidden from the default queue.
+func (r *Runner) ReviewAck(id, note string, now time.Time) (ReviewItem, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ReviewItem{}, fmt.Errorf("%w: review ack needs an item id", ErrRefused)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rev, err := r.Review(ReviewOpts{All: true, Now: now})
+	if err != nil {
+		return ReviewItem{}, err
+	}
+	var target *ReviewItem
+	for i := range rev.Items {
+		if rev.Items[i].ID == id {
+			target = &rev.Items[i]
+			break
+		}
+	}
+	if target == nil {
+		return ReviewItem{}, fmt.Errorf("unknown review item %q", id)
+	}
+
+	actor := or(r.Env.Actor, "owner")
+	isOwner := (actor == "owner" || r.Env.Actor == "") && !r.Env.AgentSession
+	if !isOwner {
+		if !r.IsBoss() {
+			return ReviewItem{}, fmt.Errorf("%w: only the owner or boss may acknowledge review items", ErrRefused)
+		}
+		if target.Tier != "T4" && r.OwnerWords == "" {
+			return ReviewItem{}, fmt.Errorf("%w: %s is %s: only T4 routine items may be marked reviewed by the boss without --owner-words", ErrRefused, target.ID, target.Tier)
+		}
+	}
+
+	sq, err := r.sq()
+	if err != nil {
+		return ReviewItem{}, err
+	}
+	ts := now.UTC().Format(time.RFC3339)
+	note = strings.TrimSpace(ScrubSecrets(note))
+	if _, err := sq.db.Exec(`INSERT OR REPLACE INTO hm_decision_reviews(id, actor, note, reviewed) VALUES(?, ?, ?, ?)`, id, actor, note, ts); err != nil {
+		return ReviewItem{}, err
+	}
+	_ = r.Store.Event(actor, "review", id, "review-acked", note)
+	_ = r.Log.Emit("review.acked", nil, Event{Role: actor, Data: map[string]any{"id": id, "tier": target.Tier, "note": note}})
+	target.Reviewed = true
+	target.ReviewedAt = ts
+	return *target, nil
 }
