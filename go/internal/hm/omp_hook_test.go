@@ -14,7 +14,7 @@ func TestRenderOmpWorkspace(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, ".git", "info"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	hook, err := RenderOmpWorkspace(Env{}, "coder", dir)
+	hook, err := RenderOmpWorkspace(Env{}, "coder", dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,13 +36,31 @@ func TestRenderOmpWorkspace(t *testing.T) {
 		t.Fatalf("git exclude = %q (%v), want /.omp/", ex, err)
 	}
 	// a judge session gets the judge hook, so the verdict is recorded from the stop
-	judgeHook, err := RenderOmpWorkspace(Env{}, "task-judge", dir)
+	judgeHook, err := RenderOmpWorkspace(Env{}, "task-judge", dir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	jb, _ := os.ReadFile(judgeHook)
 	if !strings.Contains(string(jb), `"judge hook"`) || strings.Contains(string(jb), `"gate hook"`) {
 		t.Fatalf("judge hook file is not the judge one:\n%s", jb)
+	}
+	// the boss gets its own hook: omp's input event forwards the owner's prompt, with the session id StartSession gave it
+	bossHook, err := RenderOmpWorkspace(Env{}, BossName, dir, "sid-boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, ".omp", "hooks", "hivemill-boss.ts"); bossHook != want {
+		t.Fatalf("boss hook path = %q, want %q", bossHook, want)
+	}
+	bb, _ := os.ReadFile(bossHook)
+	bs := string(bb)
+	for _, want := range []string{`pi.on("input"`, `["boss", "hook"]`, `const SID = "sid-boss"`, "hook_event_name"} {
+		if !strings.Contains(bs, want) {
+			t.Fatalf("boss hook file lacks %q:\n%s", want, bs)
+		}
+	}
+	if strings.Contains(bs, "session_stop") {
+		t.Fatalf("the boss hook registered a stop hook (the boss runs no run):\n%s", bs)
 	}
 }
 

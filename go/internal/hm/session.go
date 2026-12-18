@@ -189,7 +189,7 @@ func (r *Runner) StartSession(run *Run, l Launch) (string, error) {
 		if !remote {
 			// omp reads its own hook file (not agy's .agents/hooks.json): the session_stop hook runs the runner's gate hook,
 			// so a finished omp session advances the run the way agy and claude do.
-			hook, err := RenderOmpWorkspace(h, l.Role, l.Cwd)
+			hook, err := RenderOmpWorkspace(h, l.Role, l.Cwd, sid)
 			if err != nil {
 				return "", err
 			}

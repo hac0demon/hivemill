@@ -32,7 +32,7 @@ func TestBossRuntimeLaunchesItsRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"omp", "--model deepseek-v4.1-flash", "--thinking medium",
-		"--hook " + filepath.Join(r.Env.StateDir(), "boss", ".omp", "hooks", "hivemill-stop.ts")} {
+		"--hook " + filepath.Join(r.Env.StateDir(), "boss", ".omp", "hooks", "hivemill-boss.ts")} {
 		if !strings.Contains(string(script), want) {
 			t.Errorf("boss spawn script lacks %q: %s", want, script)
 		}

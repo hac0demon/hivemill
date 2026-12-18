@@ -236,9 +236,11 @@ func CodexModelArg(model string) string {
 	return strings.TrimSpace(strings.TrimPrefix(model, "local/"))
 }
 
-// RenderOmpWorkspace writes .omp/hooks/hivemill-stop.ts (omp loads it with --hook), excludes /.omp/ when cwd is a git
-// worktree, and returns the hook file's absolute path.
-func RenderOmpWorkspace(e Env, role, cwd string) (string, error) {
+// RenderOmpWorkspace writes the hook module omp loads with --hook (.omp/hooks/hivemill-stop.ts, or the boss's
+// hivemill-boss.ts), excludes /.omp/ when cwd is a git worktree, and returns the hook file's absolute path. sid is the
+// session id StartSession gives omp with --session-id: omp's hook payloads carry no session id, so the boss hook
+// carries this one.
+func RenderOmpWorkspace(e Env, role, cwd, sid string) (string, error) {
 	if cwd == "" {
 		return "", nil
 	}
@@ -262,9 +264,12 @@ func RenderOmpWorkspace(e Env, role, cwd string) (string, error) {
 	if role == "task-judge" || role == "judge" {
 		sub = "judge hook"
 	}
-	hook := filepath.Join(dir, "hivemill-stop.ts")
-	if err := os.WriteFile(hook, []byte(ompStopHook(bin, sub)), 0o644); err != nil {
-		return "", fmt.Errorf("write .omp/hooks/hivemill-stop.ts: %w", err)
+	hook, text := filepath.Join(dir, "hivemill-stop.ts"), ompStopHook(bin, sub)
+	if role == BossName { // the boss runs no run: its hook records the owner's prompts, as claude's UserPromptSubmit hook does
+		hook, text = filepath.Join(dir, "hivemill-boss.ts"), ompBossHook(bin, sid)
+	}
+	if err := os.WriteFile(hook, []byte(text), 0o644); err != nil {
+		return "", fmt.Errorf("write %s: %w", hook, err)
 	}
 	return hook, nil
 }
@@ -308,6 +313,39 @@ export default function hivemillStop(pi: any) {
   });
 }
 `, bin, sub)
+}
+
+// ompBossHook is the boss's hook module: omp's `input` event (a prompt the owner typed) forwards the prompt to
+// `hivemill boss hook`, which records owner words and the factory's delta since the last prompt. omp's payload carries
+// no session id, so the one StartSession gave omp is written here; the hook's answer is additionalContext omp does not
+// consume, and the boss runs no run, so no stop hook is registered.
+func ompBossHook(bin, sid string) string {
+	return fmt.Sprintf(`import { spawn } from "node:child_process";
+
+const BIN = %q;
+const SID = %q;
+
+function bossHook(prompt: string): Promise<string> {
+  return new Promise((resolve) => {
+    const p = spawn(BIN, ["boss", "hook"], { stdio: ["pipe", "pipe", "ignore"] });
+    let out = "";
+    p.stdout?.on("data", (b: Buffer) => {
+      out += String(b);
+    });
+    p.on("close", () => resolve(out.trim()));
+    p.on("error", () => resolve(""));
+    p.stdin?.end(JSON.stringify({ session_id: SID, hook_event_name: "UserPromptSubmit", prompt }));
+  });
+}
+
+export default function hivemillBoss(pi: any) {
+  pi.on("input", async (e: any) => {
+    if (!e || (e.source && e.source !== "interactive")) return undefined;
+    await bossHook(String(e.text ?? ""));
+    return undefined;
+  });
+}
+`, bin, sid)
 }
 
 // RenderCodexWorkspace writes AGENTS.md and .codex/hooks.json into a Codex worktree.
