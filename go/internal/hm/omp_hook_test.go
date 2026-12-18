@@ -77,3 +77,29 @@ func TestFinishedWithoutStop(t *testing.T) {
 		t.Fatal("a lost terminal took the gate path instead of the resume path")
 	}
 }
+
+// A resumed session runs the run's own runtime: a Launch without Runtime starts claude, which failed an omp resume
+// ("env: claude: No such file or directory"). A judge resume takes the judge runtime.
+func TestResumeRuntime(t *testing.T) {
+	s, err := CreateSQLite(filepath.Join(t.TempDir(), "factory.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	r := &Runner{Store: s}
+	run := &Run{Task: "T-1", Runtime: RuntimeOmp}
+	if got := r.resumeRuntime(run, "claude-coder-t-1-a1"); got != RuntimeOmp {
+		t.Fatalf("resume runtime = %q, want omp", got)
+	}
+	run.Runtime = ""
+	if got := r.resumeRuntime(run, "claude-coder-t-1-a1"); got != "" {
+		t.Fatalf("resume runtime = %q, want the run empty runtime", got)
+	}
+	if err := s.SetCfg("judge_runtime", RuntimeAgy); err != nil {
+		t.Fatal(err)
+	}
+	run.Runtime = RuntimeOmp
+	if got := r.resumeRuntime(run, "claude-task-judge-t-1-r1"); got != RuntimeAgy {
+		t.Fatalf("judge resume runtime = %q, want agy", got)
+	}
+}

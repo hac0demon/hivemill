@@ -126,10 +126,24 @@ func (r *Runner) resumeSession(run *Run, name, text string) error {
 	if text != "" {
 		kick = text
 	}
-	_, err := r.StartSession(run, Launch{Role: role, Name: name, Cwd: run.Worktree, Model: model, Effort: effort,
+	rt := r.resumeRuntime(run, name)
+	_, err := r.StartSession(run, Launch{Role: role, Name: name, Cwd: run.Worktree, Model: model, Effort: effort, Runtime: rt,
 		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", prompt), Kickoff: kick, Env: env, Resume: sid,
 		Machine: machine})
 	return err
+}
+
+// resumeRuntime is the runtime a resumed session runs: the run's own runtime, since a Launch without Runtime starts
+// claude (an omp/pi/agy session was relaunched as claude: "env: claude: No such file or directory" where it is absent),
+// and the judge runtime for a judge session.
+func (r *Runner) resumeRuntime(run *Run, name string) string {
+	rt := run.Runtime
+	if strings.Contains(name, "judge") {
+		if jrt := strings.TrimSpace(r.Store.Cfg("judge_runtime")); jrt != "" {
+			rt = jrt
+		}
+	}
+	return rt
 }
 
 // Draining reports drain mode: no new dispatch, active runs finish.
