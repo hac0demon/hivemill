@@ -567,8 +567,17 @@ func (s *SQLite) SetCfg(key, value string) error {
 			return err
 		}
 	}
-	if key == "planner_model" || key == "boss_model" {
+	if key == "planner_model" {
 		if err := CheckModel(value); err != nil {
+			return err
+		}
+	}
+	if key == "boss_model" { // the boss's runtime decides which models it accepts (a deepseek id on omp)
+		rt := strings.TrimSpace(s.Cfg("boss_runtime"))
+		if rt == "" {
+			rt = RuntimeClaude
+		}
+		if err := CheckRuntimeModel(rt, value); err != nil {
 			return err
 		}
 	}

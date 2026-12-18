@@ -29,6 +29,7 @@ const (
 // agentCfgKeys are the reserved keys this page may change, only through its confirm page, with the effect a change has.
 var agentCfgKeys = map[string]struct{ name, effect string }{
 	"boss_model":     {"Boss model", "The boss's next session (a start, or a resume after a stop) uses it. A running boss keeps its model until it is stopped and started."},
+	"boss_runtime":   {"Boss runtime", "The boss's next session runs on it. A running boss keeps its runtime until it is stopped and started."},
 	"boss_effort":    {"Boss effort", "The boss's next session uses it. A running boss keeps its effort until it is stopped and started."},
 	"planner_model":  {"Planner model", "The planner's next session (a start or a revive) uses it. A running planner keeps its model until it restarts."},
 	"planner_effort": {"Planner effort", "The planner's next session uses it. A running planner keeps its effort until it restarts."},
@@ -40,14 +41,30 @@ var agentCfgKeys = map[string]struct{ name, effect string }{
 // agentEfforts are the efforts every session accepts (ModelFor, plannerModel, bossModel).
 var agentEfforts = []string{"low", "medium", "high", "xhigh", "max"}
 
-// agentCheck refuses a value the session code would refuse later: a model CheckModel refuses (every Fable model), or
-// an effort the sessions do not know. SetCfg checks the models again; it does not check the efforts.
-func agentCheck(k, v string) error {
+// agentRuntimes are the runtimes the boss page offers.
+var agentRuntimes = []string{RuntimeClaude, RuntimePi, RuntimeOmp, RuntimeAgy, RuntimeCodex}
+
+// agentCheck refuses a value the session code would refuse later: a model the boss's runtime refuses (CheckModel for a
+// claude boss, CheckRuntimeModel for another), a runtime it does not know, or an effort the sessions do not know.
+// SetCfg checks the models again; it does not check the efforts.
+func (s *obsServer) agentCheck(k, v string) error {
 	if v == "" {
 		return errors.New("choose a value")
 	}
-	if strings.HasSuffix(k, "model") {
+	switch {
+	case k == "boss_model":
+		rt := strings.TrimSpace(s.r.Store.Cfg("boss_runtime"))
+		if rt == "" || rt == RuntimeClaude {
+			return CheckModel(v) // its message names the claude ids and refuses every Fable model
+		}
+		return CheckRuntimeModel(rt, v)
+	case strings.HasSuffix(k, "model"):
 		return CheckModel(v)
+	case strings.HasSuffix(k, "runtime"):
+		if !validRuntime(v) {
+			return fmt.Errorf("runtime must be %s", strings.Join(agentRuntimes, ", "))
+		}
+		return nil
 	}
 	for _, e := range agentEfforts {
 		if v == e {
@@ -62,9 +79,14 @@ func agentCheck(k, v string) error {
 func (s *obsServer) agentModels() []string {
 	seen := map[string]bool{}
 	var out []string
+	brt := strings.TrimSpace(s.r.Store.Cfg("boss_runtime"))
+	if brt == "" {
+		brt = RuntimeClaude
+	}
 	for _, k := range []string{"model", "risk_model", "planner_model", "boss_model"} {
 		for _, m := range []string{Defaults[k], strings.TrimSpace(s.r.Store.Cfg(k))} {
-			if m != "" && !seen[m] && CheckModel(m) == nil {
+			// a boss on another runtime may use a model CheckModel refuses (a deepseek id on omp)
+			if m != "" && !seen[m] && (CheckModel(m) == nil || CheckRuntimeModel(brt, m) == nil) {
 				seen[m] = true
 				out = append(out, m)
 			}
@@ -212,9 +234,12 @@ func (s *obsServer) agentRow(key, help string, edit bool, models []string, enter
 	v := strings.TrimSpace(s.r.Store.Cfg(key))
 	r := setRow{Key: key, Name: agentCfgKeys[key].name, Help: help, Value: v, Shown: or(v, "not set"), Src: s.cfgSource(key),
 		Edit: edit, Confirm: true}
-	if strings.HasSuffix(key, "model") {
+	switch {
+	case strings.HasSuffix(key, "model"):
 		r.Options = models
-	} else {
+	case strings.HasSuffix(key, "runtime"):
+		r.Options = agentRuntimes
+	default:
 		r.Options = agentEfforts
 	}
 	if x, ok := entered[key]; ok {
@@ -234,7 +259,9 @@ func (s *obsServer) agentSettings(signed bool, entered, errs map[string]string) 
 	}
 	roles := []agentRole{
 		{ID: "boss", Name: "Boss", Purpose: "Your chat with the factory. You type into it; the daemon only wakes it with a note on new asks and held runs.", Session: true,
-			Rows: []setRow{s.agentRow("boss_model", "", signed, models, entered, errs), s.agentRow("boss_effort", "", signed, models, entered, errs)},
+			Rows: []setRow{s.agentRow("boss_model", "", signed, models, entered, errs),
+				s.agentRow("boss_runtime", "The boss's next session runs on it. The claude default needs the claude binary.", signed, models, entered, errs),
+				s.agentRow("boss_effort", "", signed, models, entered, errs)},
 			Conc: "1 session", ConcHelp: "One chat, started and stopped by you.", ConcSrc: srcDefault},
 		{ID: "planner", Name: "Planner", Purpose: "Keeps each project's ready queue full and turns failures into a next step. It never writes code.", Session: true,
 			Rows: []setRow{s.agentRow("planner_model", "", signed, models, entered, errs), s.agentRow("planner_effort", "", signed, models, entered, errs)},
@@ -367,7 +394,7 @@ func (s *obsServer) postAgents(w http.ResponseWriter, req *http.Request, sess st
 			continue
 		}
 		entered[k] = v
-		if err := agentCheck(k, v); err != nil {
+		if err := s.agentCheck(k, v); err != nil {
 			errs[k] = err.Error()
 			continue
 		}

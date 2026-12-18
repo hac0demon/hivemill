@@ -25,7 +25,7 @@ func validRuntime(rt string) bool {
 
 func checkRoutingCfg(key, value string) error {
 	switch key {
-	case "runtime", "judge_runtime":
+	case "runtime", "judge_runtime", "boss_runtime":
 		if !validRuntime(value) {
 			return fmt.Errorf("%s %q refused: use claude, pi, omp, agy or codex", key, value)
 		}

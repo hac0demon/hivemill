@@ -61,7 +61,7 @@ func consoleEditor(key string) (string, string) {
 		return "/settings/agents#agent-task", "Change on Agents"
 	case "planner_model", "planner_effort":
 		return "/settings/agents#agent-planner", "Change on Agents"
-	case "boss_model", "boss_effort":
+	case "boss_model", "boss_runtime", "boss_effort":
 		return "/settings/agents#agent-boss", "Change on Agents"
 	case "session_machines":
 		return "/settings/machines#mach-h", "Change on Machines"

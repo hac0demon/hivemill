@@ -54,7 +54,7 @@ func settingsIndex() []settingHit {
 	sec("Projects", "/settings/projects#prj-h", "Projects a plain run picks from", "Turn a registered project on or off (config projects).")
 
 	const ag = "Agents"
-	for _, r := range [][3]string{{"boss", "Boss", "boss_model,boss_effort"}, {"planner", "Planner", "planner_model,planner_effort"},
+	for _, r := range [][3]string{{"boss", "Boss", "boss_model,boss_runtime,boss_effort"}, {"planner", "Planner", "planner_model,planner_effort"},
 		{"task", "Worker", "model,risk_model,effort"}, {"task-judge", "Judge", ""}} {
 		href := "/settings/agents#agent-" + r[0]
 		sec(ag, href, r[1], "Session, model, effort, concurrency and role prompt.")

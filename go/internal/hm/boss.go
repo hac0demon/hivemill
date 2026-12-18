@@ -30,6 +30,7 @@ const BossName = "boss"
 
 func init() {
 	Defaults["boss_model"] = "claude-opus-5-5" // the boss session's model (never Fable)
+	Defaults["boss_runtime"] = "claude"        // the runtime its session runs (claude | pi | omp | agy | codex)
 	Defaults["boss_effort"] = "medium"         // its --effort
 	Defaults["boss_quote_ttl_s"] = "1800"      // an owner quote (--owner-words) must be from a prompt this recent
 }
@@ -38,9 +39,25 @@ func init() {
 // tier hold, never a release; of a T3 hard limit only the boss, and not one of rules a-d (mayApproveHold).
 func actsForOwner(by string) bool { return by == PlannerName || by == BossName }
 
+// bossRuntime is the boss session's runtime; unset = claude.
+func (r *Runner) bossRuntime() (string, error) {
+	rt := strings.TrimSpace(r.Store.Cfg("boss_runtime"))
+	if rt == "" {
+		rt = RuntimeClaude
+	}
+	if !validRuntime(rt) {
+		return "", fmt.Errorf("boss_runtime %q refused: use claude, pi, omp, agy or codex", rt)
+	}
+	return rt, nil
+}
+
 func (r *Runner) bossModel() (string, string, error) {
+	rt, err := r.bossRuntime()
+	if err != nil {
+		return "", "", err
+	}
 	m, eff := r.Store.Cfg("boss_model"), r.Store.Cfg("boss_effort")
-	if err := CheckModel(m); err != nil {
+	if err := CheckRuntimeModel(rt, m); err != nil {
 		return "", "", err
 	}
 	switch eff {
@@ -260,6 +277,10 @@ func (r *Runner) BossHealth() string {
 }
 
 func (r *Runner) launchBoss(resume string) error {
+	rt, err := r.bossRuntime()
+	if err != nil {
+		return err
+	}
 	model, effort, err := r.bossModel()
 	if err != nil {
 		return err
@@ -271,7 +292,7 @@ func (r *Runner) launchBoss(resume string) error {
 	if err := trustPath(r.Env, cwd); err != nil {
 		fmt.Fprintf(os.Stderr, "hivemill: trust %s: %v (the trust dialog may show)\n", cwd, err)
 	}
-	sid, err := r.StartSession(nil, Launch{Role: BossName, Name: BossName, Cwd: cwd, Model: model, Effort: effort,
+	sid, err := r.StartSession(nil, Launch{Role: BossName, Name: BossName, Cwd: cwd, Model: model, Effort: effort, Runtime: rt,
 		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", "boss.md"), Resume: resume, SessRole: BossName, Task: BossName})
 	if sid != "" {
 		_ = r.Store.SetMeta("boss_sid", sid)
@@ -305,7 +326,8 @@ func (r *Runner) BossStatus() error {
 		}
 	}
 	model, effort, _ := r.bossModel()
-	r.printf("boss %s, terminal %s, %s effort %s, session %s\n", or(r.Store.Meta("boss"), "on (default)"), term, model, effort,
+	rt, _ := r.bossRuntime()
+	r.printf("boss %s, terminal %s, %s on %s at %s effort, session %s\n", or(r.Store.Meta("boss"), "on (default)"), term, model, rt, effort,
 		or(r.Store.Meta("boss_sid"), "-"))
 	r.printf("owner prompts recorded: %d (quotes valid for %ds)\n", len(r.ownerSaid()), cfgInt(r.Store, "boss_quote_ttl_s"))
 	return nil
@@ -481,7 +503,7 @@ var bossReservedCfg = map[string]bool{
 	"usage_require_5h": true, "mem_floor_mb": true, "task_budget_usd": true, "project_daily_budget_usd": true, "weekly_budget_usd": true,
 	"budget_warn_pct": true, "retry_min_headroom_pct": true, "judge_budget_usd": true,
 	"t3_auto_merge": true, "auto_revert": true, "alert_cmd": true, "model": true, "risk_model": true, "planner_model": true,
-	"risk_model_tier": true, "boss_model": true, "boss_effort": true, "boss_quote_ttl_s": true, "boss_budget_max_usd": true,
+	"risk_model_tier": true, "boss_model": true, "boss_runtime": true, "boss_effort": true, "boss_quote_ttl_s": true, "boss_budget_max_usd": true,
 	"boss_wake": true, "build_slot_wrapper": true,
 	"budget_auto_week_usd": true, "budget_auto_extend_pct": true, "budget_auto_ceiling_usd": true, // the automatic extension (budget_extend.go)
 }
