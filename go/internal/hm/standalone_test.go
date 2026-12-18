@@ -192,7 +192,7 @@ func TestPRCreateOpensTheOwnTasksPR(t *testing.T) {
 	if err != nil || !strings.Contains(out, "/pull/7") {
 		t.Fatalf("create: %q %v", out, err)
 	}
-	if got := strings.Join(ghArgs, " "); got != "pr create --repo zz-test/www --base main --head factory/t-0001 --title T-0001: add the page --body-file -" ||
+	if got := strings.Join(ghArgs, " "); got != "pr create -R zz-test/www --head factory/t-0001 --base main --title T-0001: add the page --body-file -" ||
 		ghIn != goodBody {
 		t.Errorf("gh %q stdin %q", got, ghIn)
 	}

@@ -96,13 +96,14 @@ func forgePRPath(forge string) string {
 // Forge is the remote surface the runner drives for one project.
 type Forge interface {
 	PRView(url string) (*PR, error)
-	PRCreate(repo, head, base, title, body string) (string, error)
-	PREdit(url, title, body string) error
+	PRCreate(repo, head, base, title, body string, draft bool) (string, error)
+	PREdit(url, title, body string) error // an empty title leaves it unchanged
 	PRComment(url, body string) error
 	PRMerge(url, sha, method string) error
-	PRReady(url string, undo bool) error
+	PRReady(url, branch, repo string, undo bool) error // a URL, or the branch with its repo
 	PRReopen(url string) error
 	PRClose(url, comment string) error
+	PRFind(repo, head string) (string, error) // the open PR of the repo's own head branch ("" = none)
 	Label(url, name string) error
 }
 
@@ -129,20 +130,25 @@ type ghForge struct{ t Tools }
 
 func (g ghForge) PRView(url string) (*PR, error) { return PRView(g.t, url) }
 
-func (g ghForge) PRCreate(repo, head, base, title, body string) (string, error) {
-	rc, out, errs := g.t.GH(body, "pr", "create", "-R", repo, "--head", head, "--base", base, "--title", title, "--body-file", "-")
+func (g ghForge) PRCreate(repo, head, base, title, body string, draft bool) (string, error) {
+	args := []string{"pr", "create", "-R", repo, "--head", head, "--base", base, "--title", title, "--body-file", "-"}
+	if draft {
+		args = append(args, "--draft")
+	}
+	rc, out, errs := g.t.GH(body, args...)
 	if rc != 0 {
 		return "", fmt.Errorf("gh pr create: %s", firstLine(errs))
 	}
-	url := lastURLLine(out)
-	if url == "" {
-		return "", fmt.Errorf("gh pr create: no PR URL in %q", firstLine(out))
-	}
-	return url, nil
+	return lastURLLine(out), nil // gh prints the PR's URL; empty output is no URL, as before (a create that failed exits 1)
 }
 
 func (g ghForge) PREdit(url, title, body string) error {
-	rc, _, errs := g.t.GH(body, "pr", "edit", url, "--title", title, "--body-file", "-")
+	args := []string{"pr", "edit", url}
+	if title != "" {
+		args = append(args, "--title", title)
+	}
+	args = append(args, "--body-file", "-")
+	rc, _, errs := g.t.GH(body, args...)
 	if rc != 0 {
 		return fmt.Errorf("gh pr edit %s: %s", url, firstLine(errs))
 	}
@@ -173,16 +179,34 @@ func (g ghForge) PRMerge(url, sha, method string) error {
 	return nil
 }
 
-func (g ghForge) PRReady(url string, undo bool) error {
-	args := []string{"pr", "ready", url}
+func (g ghForge) PRReady(url, branch, repo string, undo bool) error {
+	args := []string{"pr", "ready"}
+	switch {
+	case url != "":
+		args = append(args, url)
+	case branch != "" && repo != "":
+		args = append(args, branch, "--repo", repo)
+	default:
+		return fmt.Errorf("pr ready: no PR URL, or branch and repo")
+	}
 	if undo {
 		args = append(args, "--undo")
 	}
 	rc, _, errs := g.t.GH("", args...)
 	if rc != 0 {
-		return fmt.Errorf("gh pr ready %s: %s", url, firstLine(errs))
+		return fmt.Errorf("gh pr ready %s: %s", or(url, branch), firstLine(errs))
 	}
 	return nil
+}
+
+// PRFind is today's same-repo-only lookup: a fork's branch of the same name is not the factory's to adopt.
+func (g ghForge) PRFind(repo, head string) (string, error) {
+	rc, out, errs := g.t.GH("", "pr", "list", "-R", repo, "--head", head, "--state", "open", "--json", "url,isCrossRepository",
+		"-q", "[.[]|select(.isCrossRepository|not)][0].url")
+	if rc != 0 {
+		return "", fmt.Errorf("gh pr list %s --head %s: exit %d: %s", repo, head, rc, firstLine(errs))
+	}
+	return strings.TrimSpace(out), nil
 }
 
 func (g ghForge) PRReopen(url string) error {
@@ -346,7 +370,7 @@ func (f *restForge) checks(owner, repo, sha string) ([]map[string]any, error) {
 	return out, nil
 }
 
-func (f *restForge) PRCreate(repo, head, base, title, body string) (string, error) {
+func (f *restForge) PRCreate(repo, head, base, title, body string, draft bool) (string, error) {
 	owner, name, err := splitRepo(repo)
 	if err != nil {
 		return "", err
@@ -362,6 +386,16 @@ func (f *restForge) PRCreate(repo, head, base, title, body string) (string, erro
 	if err := json.Unmarshal(b, &r); err != nil || r.HTMLURL == "" {
 		return "", fmt.Errorf("forge: the PR was created without a URL")
 	}
+	if draft { // this forge has no draft flag at create: the WIP title is its draft, as PRReady adds it
+		dOwner, dName, dIdx, derr := forgeIndex(f.row, r.HTMLURL)
+		if derr != nil {
+			return r.HTMLURL, derr
+		}
+		wip, _ := json.Marshal(map[string]any{"title": "WIP: " + strings.TrimSpace(title)})
+		if _, derr := f.call("PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", dOwner, dName, dIdx), string(wip)); derr != nil {
+			return r.HTMLURL, fmt.Errorf("forge: the PR was created as a draft: %w", derr)
+		}
+	}
 	return r.HTMLURL, nil
 }
 
@@ -370,8 +404,12 @@ func (f *restForge) PREdit(url, title, body string) error {
 	if err != nil {
 		return err
 	}
-	payload, _ := json.Marshal(map[string]any{"title": title, "body": body})
-	_, err = f.call("PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, idx), string(payload))
+	payload := map[string]any{"body": body}
+	if title != "" { // an empty title leaves the PR's title as it is
+		payload["title"] = title
+	}
+	raw, _ := json.Marshal(payload)
+	_, err = f.call("PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, idx), string(raw))
 	return err
 }
 
@@ -410,8 +448,18 @@ func (f *restForge) PRMerge(url, sha, method string) error {
 
 // PRReady keeps the draft semantics where the forge has them: gitea has no draft flag, so "WIP: " in the title is
 // the closest equivalent (added by undo=false, removed by undo=true).
-func (f *restForge) PRReady(url string, undo bool) error {
-	owner, repo, idx, err := forgeIndex(f.row, url)
+func (f *restForge) PRReady(url, branch, repo string, undo bool) error {
+	if url == "" { // the caller named a branch: find its open PR first
+		u, err := f.PRFind(repo, branch)
+		if err != nil {
+			return err
+		}
+		if u == "" {
+			return fmt.Errorf("forge: no open PR for %s in %s", branch, repo)
+		}
+		url = u
+	}
+	owner, name, idx, err := forgeIndex(f.row, url)
 	if err != nil {
 		return err
 	}
@@ -430,8 +478,45 @@ func (f *restForge) PRReady(url string, undo bool) error {
 		return nil
 	}
 	payload, _ := json.Marshal(map[string]any{"title": title})
-	_, err = f.call("PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, idx), string(payload))
+	_, err = f.call("PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, name, idx), string(payload))
 	return err
+}
+
+// PRFind is the open PR whose head is the repo's own branch, newest first; a fork's branch of the same name is not the
+// factory's to adopt.
+func (f *restForge) PRFind(repo, head string) (string, error) {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	b, err := f.call("GET", fmt.Sprintf("/repos/%s/%s/pulls?state=open&limit=50", owner, name), "")
+	if err != nil {
+		return "", err
+	}
+	var prs []struct {
+		Number  int    `json:"number"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref  string `json:"ref"`
+			Repo struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal(b, &prs); err != nil {
+		return "", fmt.Errorf("forge: the open PRs of %s: %w", repo, err)
+	}
+	best, bestN := "", -1
+	for _, p := range prs {
+		if p.Head.Ref != head || p.HTMLURL == "" || p.Number <= bestN {
+			continue
+		}
+		if p.Head.Repo.FullName != "" && !strings.EqualFold(p.Head.Repo.FullName, repo) {
+			continue
+		}
+		best, bestN = p.HTMLURL, p.Number
+	}
+	return best, nil
 }
 
 func (f *restForge) PRReopen(url string) error {

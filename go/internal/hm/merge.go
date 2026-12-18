@@ -1679,7 +1679,7 @@ func (r *Runner) openRevert(x *Run, st map[string]any) (string, error) {
 		"`hivemill` (auto_revert=on).\n\n## Changes\n- `git revert %.12s`\n\n## Test evidence\n`git revert --no-edit` -> exit 0; CI on this "+
 		"PR decides.\n\n## Risk / rollback\nRe-land the original PR after a fix.\n\n<details><summary>Acceptance walk</summary>\n\n"+
 		"## Acceptance walk\n1. main green again - manual\n</details>\n", x.Task, x.PRURL, st["run"], id, x.MergeSHA)
-	url, cerr := r.forge(x.Project).PRCreate(x.Repo, branch, x.Base, truncate(id+": "+title, 72), body)
+	url, cerr := r.forge(x.Project).PRCreate(x.Repo, branch, x.Base, truncate(id+": "+title, 72), body, false)
 	if cerr != nil {
 		return "", cerr
 	}

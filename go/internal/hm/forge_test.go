@@ -61,6 +61,8 @@ func TestGitHubForgeKeepsTodayArgv(t *testing.T) {
 			return 0, "", ""
 		case len(args) >= 2 && args[0] == "pr" && args[1] == "create":
 			return 0, "https://github.com/o/r/pull/2\n", ""
+		case len(args) >= 2 && args[0] == "pr" && args[1] == "list":
+			return 0, "https://github.com/o/r/pull/1\n", ""
 		}
 		return 0, "", ""
 	}}
@@ -75,7 +77,7 @@ func TestGitHubForgeKeepsTodayArgv(t *testing.T) {
 	if err != nil || pr.State != "OPEN" || pr.HeadRefOid != "h1" {
 		t.Fatalf("PRView: %+v (%v)", pr, err)
 	}
-	url, err := f.PRCreate("o/r", "t-1", "main", "T-1: x", "body")
+	url, err := f.PRCreate("o/r", "t-1", "main", "T-1: x", "body", false)
 	if err != nil || url != "https://github.com/o/r/pull/2" {
 		t.Fatalf("PRCreate: %q (%v)", url, err)
 	}
@@ -85,6 +87,20 @@ func TestGitHubForgeKeepsTodayArgv(t *testing.T) {
 	if !strings.Contains(strings.Join(calls, ";"), "pr merge https://github.com/o/r/pull/1 --squash --delete-branch --match-head-commit h1") {
 		t.Fatalf("gh argv changed: %v", calls)
 	}
+	if got, err := f.PRFind("o/r", "t-1"); err != nil || got != "https://github.com/o/r/pull/1" {
+		t.Fatalf("PRFind: %q (%v)", got, err)
+	}
+	if !strings.Contains(strings.Join(calls, ";"), "pr list -R o/r --head t-1 --state open --json url,isCrossRepository -q ") {
+		t.Fatalf("PRFind argv changed: %v", calls)
+	}
+	if _, err := f.PRCreate("o/r", "t-1", "main", "T-1: x", "body", true); err != nil ||
+		!strings.Contains(strings.Join(calls, ";"), "pr create -R o/r --head t-1 --base main --title T-1: x --body-file - --draft") {
+		t.Fatalf("a draft create is not gh's --draft: %v (%v)", calls, err)
+	}
+	if err := f.PREdit("https://github.com/o/r/pull/1", "", "body"); err != nil ||
+		!strings.Contains(strings.Join(calls, ";"), "pr edit https://github.com/o/r/pull/1 --body-file -") {
+		t.Fatalf("an edit without a title: %v (%v)", calls, err)
+	}
 	if err := f.PRMerge("https://github.com/o/r/pull/1", "h1", "octopus"); err == nil {
 		t.Fatal("an unknown merge method was accepted")
 	}
@@ -93,6 +109,7 @@ func TestGitHubForgeKeepsTodayArgv(t *testing.T) {
 // The gitea client speaks the REST surface: PR view maps to the runner's PR (state, head, base, mergeable) and the head
 // commit's statuses become the CI rows; create returns the forge's PR URL; merge posts the squash with the head guard.
 func TestGiteaForgeClient(t *testing.T) {
+	prTitle, prBody := "T-1: x", "b"
 	var calls []string
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -103,8 +120,29 @@ func TestGiteaForgeClient(t *testing.T) {
 		switch {
 		case req.Method == "GET" && req.URL.Path == "/api/v1/repos/o/r/pulls/7":
 			writeJSON(w, map[string]any{"number": 7, "state": "open", "draft": false, "mergeable": true,
-				"title": "T-1: x", "body": "b", "html_url": srv.URL + "/o/r/pulls/7",
+				"title": prTitle, "body": prBody, "html_url": srv.URL + "/o/r/pulls/7",
 				"head": map[string]any{"ref": "t-1", "sha": "abc123"}, "base": map[string]any{"ref": "main"}})
+		case req.Method == "GET" && req.URL.Path == "/api/v1/repos/o/r/pulls":
+			if req.URL.Query().Get("state") != "open" {
+				t.Errorf("PRFind query %q", req.URL.RawQuery)
+			}
+			writeJSON(w, []map[string]any{
+				{"number": 3, "html_url": srv.URL + "/fork/r/pulls/3", "head": map[string]any{"ref": "t-1",
+					"repo": map[string]any{"full_name": "fork/r"}}},
+				{"number": 7, "html_url": srv.URL + "/o/r/pulls/7", "head": map[string]any{"ref": "t-1",
+					"repo": map[string]any{"full_name": "o/r"}}},
+				{"number": 9, "html_url": srv.URL + "/o/r/pulls/9", "head": map[string]any{"ref": "other",
+					"repo": map[string]any{"full_name": "o/r"}}}})
+		case req.Method == "PATCH" && strings.HasPrefix(req.URL.Path, "/api/v1/repos/o/r/pulls/"):
+			var body map[string]any
+			_ = json.NewDecoder(req.Body).Decode(&body)
+			if t, ok := body["title"].(string); ok {
+				prTitle = t
+			}
+			if b, ok := body["body"].(string); ok {
+				prBody = b
+			}
+			writeJSON(w, map[string]any{})
 		case req.Method == "GET" && req.URL.Path == "/api/v1/repos/o/r/commits/abc123/statuses":
 			writeJSON(w, []map[string]any{
 				{"context": "ci/gate", "status": "success", "target_url": "https://ci/1"},
@@ -156,7 +194,7 @@ func TestGiteaForgeClient(t *testing.T) {
 	if verdict, _ := CIVerdict(pr.Checks); verdict != "pending" {
 		t.Fatalf("statuses verdict %q, want pending", verdict)
 	}
-	created, err := f.PRCreate("o/r", "t-1", "main", "T-1: x", "body")
+	created, err := f.PRCreate("o/r", "t-1", "main", "T-1: x", "body", false)
 	if err != nil || created != srv.URL+"/o/r/pulls/8" {
 		t.Fatalf("PRCreate: %q (%v)", created, err)
 	}
@@ -168,6 +206,27 @@ func TestGiteaForgeClient(t *testing.T) {
 	}
 	if err := f.PRComment(url, "hello"); err != nil {
 		t.Fatal(err)
+	}
+	// the open PR of the repo's own head branch, newest and not a fork's
+	if got, err := f.PRFind("o/r", "t-1"); err != nil || got != url {
+		t.Fatalf("PRFind: %q (%v)", got, err)
+	}
+	if got, err := f.PRFind("o/r", "gone"); err != nil || got != "" {
+		t.Fatalf("PRFind of a missing branch: %q (%v)", got, err)
+	}
+	// ready by branch (the caller names no URL): the draft is the WIP title, and undo removes it
+	if err := f.PRReady("", "t-1", "o/r", false); err != nil || prTitle != "WIP: T-1: x" {
+		t.Fatalf("PRReady false: %q (%v)", prTitle, err)
+	}
+	if err := f.PRReady("", "t-1", "o/r", true); err != nil || prTitle != "T-1: x" {
+		t.Fatalf("PRReady undo: %q (%v)", prTitle, err)
+	}
+	if err := f.PRReady("", "gone", "o/r", false); err == nil || !strings.Contains(err.Error(), "no open PR") {
+		t.Fatalf("PRReady of a missing branch: %v", err)
+	}
+	// a draft create is the same WIP title on the forge's PR
+	if _, err := f.PRCreate("o/r", "t-1", "main", "T-1: x", "body", true); err != nil || prTitle != "WIP: T-1: x" {
+		t.Fatalf("draft create: %q (%v)", prTitle, err)
 	}
 	// a github link under a gitea web base is refused rather than read as a gitea PR
 	if _, err := f.PRView("https://github.com/o/r/pull/7"); err == nil {

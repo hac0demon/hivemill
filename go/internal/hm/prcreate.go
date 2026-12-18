@@ -106,8 +106,9 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 	// gh reads GH_REPO and GH_HOST; --repo is explicit, and the host must be github.com's own
 	os.Unsetenv("GH_REPO")
 	os.Unsetenv("GH_HOST")
-	var argv []string
 	input, updated := "", ""
+	var createTitle string // the create action's title, for a forge that creates the PR
+	var draft bool         // keepsDraft: the create action opens a draft
 	switch action {
 	case "create":
 		if strings.TrimSpace(title) == "" || strings.TrimSpace(body) == "" {
@@ -129,7 +130,7 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 		}
 		// after the check: a body that holds a key block is still refused, not sent redacted
 		ghTitle, body = ScrubSecrets(ghTitle), ScrubSecrets(body)
-		argv = []string{"pr", "create", "--repo", repo, "--base", t.Base, "--head", branch, "--title", ghTitle, "--body-file", "-"}
+		createTitle, draft = ghTitle, keepsDraft(t)
 		input = body
 		if old != "" {
 			input = withNote(body, refileNote(tid, old))
@@ -141,14 +142,11 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 				ErrRefused, strings.Join(probs, "; "))
 		}
 		if old != "" {
-			if url, err := r.ownOpenPR(repo, branch); err != nil {
+			if url, err := r.ownOpenPR(t.Project, repo, branch); err != nil {
 				return "", err
 			} else if url != "" {
-				argv, updated = ghEditArgv(url, ghTitle), url
+				updated = url
 			}
-		}
-		if updated == "" && keepsDraft(t) {
-			argv = append(argv, "--draft")
 		}
 	case "body":
 		// T-2436: replace the body of the open PR of the session's own branch, and nothing else: no title, state, base,
@@ -171,43 +169,55 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 			return "", fmt.Errorf("%w: pr body refused, the body departs from docs/pr-descriptions.md (nothing was sent to GitHub): %s",
 				ErrRefused, strings.Join(probs, "; "))
 		}
-		url, err := r.ownOpenPR(repo, branch)
+		url, err := r.ownOpenPR(t.Project, repo, branch)
 		if err != nil {
 			return "", err
 		}
 		if url == "" {
 			return "", fmt.Errorf("%w: no open PR for %s: open it with `hivemill pr create`", ErrRefused, branch)
 		}
-		argv, input, updated = []string{"pr", "edit", url, "--body-file", "-"}, body, url
+		input, updated = body, url
 	case "ready":
 		if keepsDraft(t) { // success, so the role's closing steps go on; only `run handoff` marks it ready
 			_ = r.Store.Event(actor, "task", tid, "pr-ready-skipped", repo+" "+branch)
 			return "keep-draft: the PR stays a draft until an external handoff. Do not mark it ready: push and stop\n", nil
 		}
-		argv = []string{"pr", "ready", branch, "--repo", repo}
 	default:
 		return "", fmt.Errorf("%w: hivemill pr create --title TITLE --body - | pr body --body - | pr ready", ErrUsage)
 	}
-	rc, out, errs := r.Tools.GH(input, argv...)
-	if rc != 0 && action == "create" && strings.Contains(errs, "already exists") {
-		// the PR opened since the lookup (or the lookup failed): rewrite its title and body the same way
-		url, lerr := r.ownOpenPR(repo, branch)
-		if lerr != nil {
-			return "", lerr
-		}
-		if url != "" {
-			argv, updated = ghEditArgv(url, PRTitleOf(argv)), url
-			rc, out, errs = r.Tools.GH(input, argv...)
+	fg := r.forge(t.Project)
+	var out string
+	switch action {
+	case "create":
+		if updated != "" { // a continuing task's PR: rewrite its title and body, as the old gh edit did
+			if err := fg.PREdit(updated, createTitle, input); err != nil {
+				return "", err
+			}
+		} else if url, err := fg.PRCreate(repo, branch, t.Base, createTitle, input, draft); err != nil {
+			// the PR opened since the lookup (or the lookup failed): rewrite its title and body the same way
+			u, lerr := r.ownOpenPR(t.Project, repo, branch)
+			if lerr != nil {
+				return "", lerr
+			}
+			if u == "" {
+				return "", fmt.Errorf("pr create: a PR for %s exists but could not be found to rewrite its body: %v", branch, err)
+			}
+			if err := fg.PREdit(u, createTitle, input); err != nil {
+				return "", err
+			}
+			updated = u
 		} else {
-			return out, fmt.Errorf("gh pr create: a PR for %s exists but could not be found to rewrite its body: %s", branch, strings.TrimSpace(errs))
+			out = url
 		}
-	}
-	if rc != 0 {
-		verb := action
-		if updated != "" {
-			verb = "edit"
+	case "body":
+		if err := fg.PREdit(updated, "", input); err != nil { // the body only: the title is unchanged
+			return "", err
 		}
-		return out, fmt.Errorf("gh pr %s exited %d: %s", verb, rc, strings.TrimSpace(errs))
+	case "ready":
+		if err := fg.PRReady("", branch, repo, false); err != nil {
+			return "", err
+		}
+		out = "the PR of " + branch + " is ready for review\n"
 	}
 	eventAction := action
 	if updated != "" {
@@ -226,29 +236,21 @@ func (r *Runner) PR(action, title, body, cwd string) (string, error) {
 	return out, nil
 }
 
-func ghEditArgv(url, title string) []string {
-	return []string{"pr", "edit", url, "--title", title, "--body-file", "-"}
-}
-
-// PRTitleOf reads the --title value of a gh argv ("" when there is none).
-func PRTitleOf(argv []string) string {
-	for i, a := range argv {
-		if a == "--title" && i+1 < len(argv) {
-			return argv[i+1]
-		}
+// ownOpenPR is the open PR of the task's own branch in its own repo ("" when none), through the project's forge. A URL
+// that is not a pull request of repo is refused, so the edit can never reach another repo's PR.
+func (r *Runner) ownOpenPR(project, repo, branch string) (string, error) {
+	url, err := r.forge(project).PRFind(repo, branch)
+	if err != nil {
+		return "", nil // a lookup that fails is not an adoption, as gh's rc != 0 was not
 	}
-	return ""
-}
-
-// ownOpenPR is the open PR of the task's own branch in its own repo ("" when none). A URL that is not a pull request of
-// repo is refused, so the edit can never reach another repo's PR.
-func (r *Runner) ownOpenPR(repo, branch string) (string, error) {
-	rc, out, _ := r.listOpenPR(repo, branch)
-	url := strings.TrimSpace(out)
-	if rc != 0 || url == "" {
+	url = strings.TrimSpace(url)
+	if url == "" {
 		return "", nil
 	}
-	if !strings.HasPrefix(strings.ToLower(url), strings.ToLower("https://github.com/"+repo+"/pull/")) || strings.ContainsAny(url, " \t\n") {
+	f := r.ForgeFor(project)
+	web := strings.TrimRight(f.WebBase, "/")
+	_, _, _, ferr := forgeIndex(f, url)
+	if ferr != nil || !strings.HasPrefix(strings.ToLower(url), strings.ToLower(web+"/"+repo+"/")) || strings.ContainsAny(url, " \t\n") {
 		return "", fmt.Errorf("%w: the open PR %q is not a pull request of %s: not editing it", ErrRefused, url, repo)
 	}
 	return url, nil

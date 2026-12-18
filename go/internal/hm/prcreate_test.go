@@ -1,6 +1,9 @@
 package hm
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -176,4 +179,83 @@ func TestPRBodyRefusals(t *testing.T) {
 			t.Fatal("empty body accepted")
 		}
 	})
+}
+
+// A gitea project's pr create/body/ready go through its forge's REST surface, never gh: the same three actions, the same
+// events, and the forge's own PR URL.
+func TestPRCreateUsesTheProjectForge(t *testing.T) {
+	r, s := testRunner(t, "claude-coder-t-0001-a7")
+	if _, err := s.db.Exec(`INSERT INTO agents(name,role,goal_id,task_id,status) VALUES('claude-coder-t-0001-a7','task','G-001','T-0001','live')`); err != nil {
+		t.Fatal(err)
+	}
+	r.Tools.Git = func(_ string, args ...string) (int, string, string) {
+		if args[0] == "branch" {
+			return 0, "factory/t-0001\n", ""
+		}
+		return 1, "", "no git here"
+	}
+	var ghCalls int
+	r.Tools.GH = func(_ string, args ...string) (int, string, string) {
+		ghCalls++
+		return 0, "", ""
+	}
+	title, body := "T-0001: add the page", "old body"
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case req.Method == "GET" && req.URL.Path == "/api/v1/repos/zz-test/www/pulls":
+			writeJSON(w, []map[string]any{{"number": 7, "html_url": srv.URL + "/zz-test/www/pulls/7",
+				"head": map[string]any{"ref": "factory/t-0001", "repo": map[string]any{"full_name": "zz-test/www"}}}})
+		case req.Method == "GET" && req.URL.Path == "/api/v1/repos/zz-test/www/pulls/7":
+			writeJSON(w, map[string]any{"number": 7, "state": "open", "mergeable": true, "title": title, "body": body,
+				"html_url": srv.URL + "/zz-test/www/pulls/7",
+				"head":     map[string]any{"ref": "factory/t-0001", "sha": "h7"}, "base": map[string]any{"ref": "main"}})
+		case req.Method == "POST" && req.URL.Path == "/api/v1/repos/zz-test/www/pulls":
+			var in map[string]any
+			_ = json.NewDecoder(req.Body).Decode(&in)
+			if in["head"] != "factory/t-0001" || in["base"] != "main" || in["title"] != "T-0001: add the page" {
+				t.Errorf("create payload %v", in)
+			}
+			title, _ = in["title"].(string)
+			body, _ = in["body"].(string)
+			writeJSON(w, map[string]any{"html_url": srv.URL + "/zz-test/www/pulls/8"})
+		case req.Method == "PATCH" && strings.HasPrefix(req.URL.Path, "/api/v1/repos/zz-test/www/pulls/"):
+			var in map[string]any
+			_ = json.NewDecoder(req.Body).Decode(&in)
+			if x, ok := in["title"].(string); ok {
+				title = x
+			}
+			if x, ok := in["body"].(string); ok {
+				body = x
+			}
+			writeJSON(w, map[string]any{})
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	if err := s.PutForgeRow(ForgeRow{Project: "www", Forge: ForgeGitea, APIBase: srv.URL + "/api/v1", WebBase: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITEA_TOKEN", "tok")
+	out, err := r.PR("create", "T-0001: add the page", goodBody, "/wt")
+	if err != nil || !strings.Contains(out, "/zz-test/www/pulls/8") {
+		t.Fatalf("create: %q %v", out, err)
+	}
+	if ghCalls != 0 || eventCount(t, s, "pr-create") != 1 {
+		t.Errorf("gh calls %d, pr-create %d", ghCalls, eventCount(t, s, "pr-create"))
+	}
+	out, err = r.PR("body", "", goodBody, "/wt")
+	if err != nil || !strings.Contains(out, "/zz-test/www/pulls/7") || !strings.Contains(out, "title is unchanged") {
+		t.Fatalf("body: %q %v", out, err)
+	}
+	if eventCount(t, s, "pr-edit") != 1 {
+		t.Errorf("pr-edit %d", eventCount(t, s, "pr-edit"))
+	}
+	if _, err := r.PR("ready", "", "", "/wt"); err != nil || !strings.HasPrefix(title, "WIP: ") {
+		t.Fatalf("ready: %q (%v)", title, err)
+	}
+	if ghCalls != 0 {
+		t.Errorf("gh was called for a gitea project: %d", ghCalls)
+	}
 }
