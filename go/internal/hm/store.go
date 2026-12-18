@@ -1062,8 +1062,19 @@ func seedModels(db *sql.DB) error {
 		}
 		return RuntimeClaude
 	}
-	base := strings.TrimSpace(cfg["local_base_url"])
-	simpleBase := strings.TrimSpace(cfg["simple_base_url"])
+	base := strings.TrimSpace(or(cfg["local_base_url"], Defaults["local_base_url"]))
+	simpleBase := strings.TrimSpace(or(cfg["simple_base_url"], Defaults["simple_base_url"]))
+	// a cloud name registers on its own runtime family, whatever the task runtime is: a claude id on omp was the T-0001
+	// judge failure, and the registry must catch it, not hide it under the task runtime
+	runtimeFor := func(name, roleRT string) string {
+		switch {
+		case strings.HasPrefix(name, "claude-"):
+			return RuntimeClaude
+		case strings.HasPrefix(name, "gemini-"):
+			return RuntimeAgy
+		}
+		return roleRT
+	}
 	seen := map[string]bool{}
 	seed := func(name, runtime, endpoint string) {
 		name = strings.TrimSpace(name)
@@ -1080,11 +1091,11 @@ func seedModels(db *sql.DB) error {
 		}
 		_ = insertModelRow(db, m) // a seed never fails the DB open
 	}
-	seed(val("model"), rt("runtime"), base)
-	seed(val("risk_model"), rt("runtime"), base)
-	seed(val("simple_model"), rt("simple_runtime", "runtime"), or(simpleBase, base))
-	seed(val("planner_model"), rt("runtime"), base)
-	seed(val("boss_model"), rt("boss_runtime", "runtime"), base)
+	seed(val("model"), runtimeFor(val("model"), rt("runtime")), base)
+	seed(val("risk_model"), runtimeFor(val("risk_model"), rt("runtime")), base)
+	seed(val("simple_model"), runtimeFor(val("simple_model"), rt("simple_runtime", "runtime")), or(simpleBase, base))
+	seed(val("planner_model"), runtimeFor(val("planner_model"), rt("runtime")), base)
+	seed(val("boss_model"), runtimeFor(val("boss_model"), rt("boss_runtime", "runtime")), base)
 	return nil
 }
 
