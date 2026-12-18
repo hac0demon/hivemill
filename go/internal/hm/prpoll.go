@@ -142,10 +142,26 @@ func pollRuns(runs []Run) []Run {
 	return out
 }
 
-// pollPRs reads every PR of runs with one GraphQL query, plus the base of a red main whose merge train still has to be
-// blamed (culprit); nothing to read, no call.
+// pollPRs reads the PRs of the runs whose project is GitHub with one GraphQL query, and the PRs of a gitea/forgejo
+// project one by one through that forge (those forges have no GraphQL), plus the base of a red main whose merge train
+// still has to be blamed (culprit); nothing to read, no call.
 func (r *Runner) pollPRs(runs []Run) *prPoll {
 	p := &prPoll{at: nowISO(), prs: map[string]*PR{}, errs: map[string]error{}, bases: map[string]*basePoll{}}
+	var gh, forge []Run
+	for _, x := range append(pollRuns(runs), r.blameRuns(runs)...) {
+		if r.ForgeFor(x.Project).Forge == ForgeGitHub {
+			gh = append(gh, x)
+		} else {
+			forge = append(forge, x)
+		}
+	}
+	r.pollGitHubPRs(p, gh)
+	r.pollForgePRs(p, forge)
+	return p
+}
+
+// pollGitHubPRs is today's batch: every GitHub PR, the base protection and the last base commits in one GraphQL query.
+func (r *Runner) pollGitHubPRs(p *prPoll, runs []Run) {
 	type ref struct {
 		owner, name string
 		urls        map[string]string // PR number -> run's PR URL
@@ -153,7 +169,7 @@ func (r *Runner) pollPRs(runs []Run) *prPoll {
 	}
 	repos := map[string]*ref{}
 	var order []string
-	for _, x := range append(pollRuns(runs), r.blameRuns(runs)...) {
+	for _, x := range runs {
 		m := prURLRe.FindStringSubmatch(x.PRURL)
 		if m == nil {
 			p.errs[x.PRURL] = fmt.Errorf("poll: %s is not a pull request link", x.PRURL)
@@ -173,7 +189,7 @@ func (r *Runner) pollPRs(runs []Run) *prPoll {
 		}
 	}
 	if len(order) == 0 {
-		return p
+		return
 	}
 	var q strings.Builder
 	q.WriteString("query{")
@@ -203,7 +219,7 @@ func (r *Runner) pollPRs(runs []Run) *prPoll {
 				p.errs[url] = why
 			}
 		}
-		return p
+		return
 	}
 	for i, k := range order {
 		g, got := repos[k], doc.Data[fmt.Sprintf("r%d", i)]
@@ -265,7 +281,25 @@ func (r *Runner) pollPRs(runs []Run) *prPoll {
 			p.bases[baseKey(g.owner+"/"+g.name, b)] = bp
 		}
 	}
-	return p
+}
+
+// pollForgePRs reads a non-GitHub project's PRs through its forge: the forge's PRView (gitea/forgejo REST) carries the
+// state and the head commit's checks. The base branch stays GitHub's batch, so bases are absent for such a project and
+// every reader of them is conservative (no merge-train ride, no flaky rerun, protection strict).
+func (r *Runner) pollForgePRs(p *prPoll, runs []Run) {
+	seen := map[string]bool{}
+	for _, x := range runs {
+		if x.PRURL == "" || seen[x.PRURL] {
+			continue
+		}
+		seen[x.PRURL] = true
+		pr, err := r.forge(x.Project).PRView(x.PRURL)
+		if err != nil {
+			p.errs[x.PRURL] = fmt.Errorf("poll: %w", err)
+			continue
+		}
+		p.prs[x.PRURL] = pr
+	}
 }
 
 // prView is the run's PR: from the pass's poll inside a pass, else read directly (commands run by hand).
