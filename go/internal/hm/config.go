@@ -130,6 +130,7 @@ var Defaults = map[string]string{
 	"budget_warn_pct":        "50,75", // % of the task limit at which the task session is told: push and open the PR, then wrap up
 	"retry_min_headroom_pct": "33",    // `task retry` refuses a task with less than this % of its limit left (raise its budget first)
 	"judge_budget_usd":       "6",     // judge sessions of a task cost this much: no further judge, the run is held for the owner
+	"judge_token_budget":     "0",     // judge sessions of a task used this many tokens (a judge that reports no USD): 0 = off
 	// build drift (selfupdate_health.go): `health` raises build_behind for this runner, a clone-mode session machine or a
 	// reachable peer past either limit; 0 turns that limit off
 	"update_behind_max":   "20", // main commits not installed

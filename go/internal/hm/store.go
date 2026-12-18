@@ -158,6 +158,7 @@ type Store interface {
 	Sessions(task string) ([]Session, error)
 	PutUsage(u SessionUsage) error
 	UsageUSD(task string) (coding, judge float64, unpriced int, err error)
+	UsageTokens(task string) (judge, coding int64, unpricedJudge int, err error)
 	ProjectIDs() ([]string, error)
 	RedMain(slug string) (map[string]any, bool)
 	SetRedMain(slug string, st map[string]any) error
@@ -837,6 +838,27 @@ func (s *SQLite) UsageUSD(task string) (coding, judge float64, unpriced int, err
 		}
 	}
 	return coding, judge, unpriced, nil
+}
+
+// UsageTokens sums a task's recorded tokens by role (judge vs coding) and counts the unpriced judge rows: a judge on a
+// runtime that reports no USD (omp text mode, agy print mode) is budgeted by tokens instead of dollars.
+func (s *SQLite) UsageTokens(task string) (judge, coding int64, unpricedJudge int, err error) {
+	us, err := s.Usage(task)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	for _, u := range us {
+		n := u.In + u.Out + u.CacheRead + u.CacheWrite
+		if judgeSession(u.Role) {
+			judge += n
+			if u.USD == nil {
+				unpricedJudge++
+			}
+			continue
+		}
+		coding += n
+	}
+	return judge, coding, unpricedJudge, nil
 }
 
 // RedMain is the red-main record the factory's monitor keeps for a repo (config red_main:<slug>), if any.

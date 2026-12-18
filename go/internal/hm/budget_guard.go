@@ -140,19 +140,31 @@ func (r *Runner) retryHeadroomReason(task string) string {
 // judgeBudgetReason says why the task gets no further judge session ("" = it may): its judge sessions across attempts
 // cost judge_budget_usd or more.
 func (r *Runner) judgeBudgetReason(task string) string {
-	limit, ok := cfgFloat(r.Store, "judge_budget_usd")
-	if !ok {
+	if limit, ok := cfgFloat(r.Store, "judge_budget_usd"); ok {
+		sp := r.taskSpendOf(task)
+		if sp.err != nil {
+			return "judge budget: cannot read the task's session history: " + sp.err.Error()
+		}
+		if sp.Judge >= limit {
+			return fmt.Sprintf("judge budget: the task's judge sessions cost an estimated $%.2f, at or over judge_budget_usd $%.2f",
+				sp.Judge, limit)
+		}
+	}
+	// A judge whose runtime reports no USD (omp text mode, agy print mode) spends nothing in dollars, so judge_budget_usd
+	// never bites: judge_token_budget counts its recorded tokens instead (0 or absent = off).
+	tok := cfgInt(r.Store, "judge_token_budget")
+	if tok <= 0 {
 		return ""
 	}
-	sp := r.taskSpendOf(task)
-	if sp.err != nil {
-		return "judge budget: cannot read the task's session history: " + sp.err.Error()
+	judge, _, _, err := r.Store.UsageTokens(task)
+	if err != nil {
+		return "judge budget: cannot read the task's recorded usage: " + err.Error()
 	}
-	if sp.Judge < limit {
+	if judge < int64(tok) {
 		return ""
 	}
-	return fmt.Sprintf("judge budget: the task's judge sessions cost an estimated $%.2f, at or over judge_budget_usd $%.2f",
-		sp.Judge, limit)
+	return fmt.Sprintf("judge token budget: the task's judge sessions used %d tokens, at or over judge_token_budget %d",
+		judge, tok)
 }
 
 // judgeBudgetHold holds a run whose task spent its judge budget, instead of starting another judge. As gateHold: the
