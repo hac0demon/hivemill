@@ -60,6 +60,9 @@ func (r *Runner) bossModel() (string, string, error) {
 	if err := CheckRuntimeModel(rt, m); err != nil {
 		return "", "", err
 	}
+	if err := r.ModelRuntimeAgreement("", m, rt); err != nil {
+		return "", "", err
+	}
 	switch eff {
 	case "low", "medium", "high", "xhigh", "max":
 	default:

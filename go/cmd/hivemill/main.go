@@ -26,6 +26,7 @@
 //	hivemill upstream serve           the command= of an upstream ssh key: runs only what upstream add|status sends
 //	hivemill goal new|list|show|close|approve          goals
 //	hivemill project add ID --repo OWNER/NAME --path DIR [--gate CMD]... | project list | project gate ID --gate CMD... | project checks ID --check CMD...|--clear | project profile ID [--sensitive GLOB]...
+//	hivemill model list [--project P] | model set NAME ... | model remove NAME [--project P]   the model registry: runtime, kind, id, endpoint, prices
 //	hivemill update [--check]      build the newest CI-green main commit and install it, keeping the previous build (owner, planner)
 //	hivemill update --rollback [REASON]   put the previous build back, mark the replaced commit bad and alert the owner
 //	hivemill init [--home DIR]     make a standalone factory home (DB tables, state dirs, ci/scrub_allowlist.txt); idempotent
@@ -622,6 +623,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		return cmdGoal(r, args[1:], stdin, stdout, stderr)
 	case "project":
 		return cmdProject(r, args[1:], stdout, stderr)
+	case "model":
+		return cmdModel(r, args[1:], stdout, stderr)
 	case "config":
 		return cmdConfig(r, args[1:], stdout, stderr)
 	case "machine":

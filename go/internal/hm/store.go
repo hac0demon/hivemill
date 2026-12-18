@@ -159,6 +159,10 @@ type Store interface {
 	PutUsage(u SessionUsage) error
 	UsageUSD(task string) (coding, judge float64, unpriced int, err error)
 	UsageTokens(task string) (judge, coding int64, unpricedJudge int, err error)
+	ModelRow(project, name string) (*ModelRow, bool, error)
+	Models(project string) ([]ModelRow, error)
+	PutModelRow(m ModelRow) error
+	RemoveModelRow(project, name string) (bool, error)
 	ProjectIDs() ([]string, error)
 	RedMain(slug string) (map[string]any, bool)
 	SetRedMain(slug string, st map[string]any) error
@@ -207,6 +211,11 @@ CREATE TABLE IF NOT EXISTS hm_boss_work (id INTEGER PRIMARY KEY AUTOINCREMENT, r
 CREATE UNIQUE INDEX IF NOT EXISTS hm_boss_work_open ON hm_boss_work(ref) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS hm_boss_gate_retry (task TEXT NOT NULL, head TEXT NOT NULL, reason TEXT NOT NULL,
   recorded TEXT NOT NULL, PRIMARY KEY(task,head));
+CREATE TABLE IF NOT EXISTS hm_models (project TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, runtime TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'endpoint', model_id TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '',
+  api_key_env TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', roles TEXT NOT NULL DEFAULT '',
+  price_in_mtok REAL, price_out_mtok REAL, price_cache_read_mtok REAL, price_cache_write_mtok REAL,
+  notes TEXT NOT NULL DEFAULT '', PRIMARY KEY(project,name));
 CREATE TABLE IF NOT EXISTS hm_session_usage (sid TEXT PRIMARY KEY, task TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '', runtime TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '',
   input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
@@ -239,6 +248,10 @@ func OpenSQLite(path string) (*SQLite, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("cannot create the hm tables in %s: %w", path, err)
+	}
+	if err := seedModels(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("cannot seed hm_models in %s: %w", path, err)
 	}
 	if err := addCIGate(db); err != nil {
 		db.Close()
@@ -868,6 +881,155 @@ func (s *SQLite) UsageTokens(task string) (judge, coding int64, unpricedJudge in
 		coding += n
 	}
 	return judge, coding, unpricedJudge, nil
+}
+
+// ModelRow is one hm_models row for (project, name); a nil price is unknown, 0 is free.
+func (s *SQLite) ModelRow(project, name string) (*ModelRow, bool, error) {
+	var m ModelRow
+	var pi, po, pc, pw sql.NullFloat64
+	err := s.db.QueryRow(`SELECT project,name,runtime,kind,model_id,base_url,api_key_env,effort,roles,notes,
+		price_in_mtok,price_out_mtok,price_cache_read_mtok,price_cache_write_mtok FROM hm_models WHERE project=? AND name=?`,
+		project, name).Scan(&m.Project, &m.Name, &m.Runtime, &m.Kind, &m.ModelID, &m.BaseURL, &m.APIKeyEnv, &m.Effort,
+		&m.Roles, &m.Notes, &pi, &po, &pc, &pw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	price := func(n sql.NullFloat64) *float64 {
+		if !n.Valid {
+			return nil
+		}
+		v := n.Float64
+		return &v
+	}
+	m.PriceInMtok, m.PriceOutMtok, m.PriceCacheReadMtok, m.PriceCacheWriteMtok = price(pi), price(po), price(pc), price(pw)
+	return &m, true, nil
+}
+
+// Models lists a project's registry rows; project "" lists the default rows every project falls back to.
+func (s *SQLite) Models(project string) ([]ModelRow, error) {
+	rows, err := s.db.Query(`SELECT project,name,runtime,kind,model_id,base_url,api_key_env,effort,roles,notes,
+		price_in_mtok,price_out_mtok,price_cache_read_mtok,price_cache_write_mtok FROM hm_models WHERE project=? ORDER BY name`, project)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ModelRow
+	for rows.Next() {
+		var m ModelRow
+		var pi, po, pc, pw sql.NullFloat64
+		if err := rows.Scan(&m.Project, &m.Name, &m.Runtime, &m.Kind, &m.ModelID, &m.BaseURL, &m.APIKeyEnv, &m.Effort,
+			&m.Roles, &m.Notes, &pi, &po, &pc, &pw); err != nil {
+			return nil, err
+		}
+		price := func(n sql.NullFloat64) *float64 {
+			if !n.Valid {
+				return nil
+			}
+			v := n.Float64
+			return &v
+		}
+		m.PriceInMtok, m.PriceOutMtok, m.PriceCacheReadMtok, m.PriceCacheWriteMtok = price(pi), price(po), price(pc), price(pw)
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// PutModelRow writes a row (CheckModelRow refuses one resolution would not know); an existing (project,name) is rewritten.
+func (s *SQLite) PutModelRow(m ModelRow) error {
+	if err := CheckModelRow(m); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO hm_models(project,name,runtime,kind,model_id,base_url,api_key_env,effort,roles,notes,
+		price_in_mtok,price_out_mtok,price_cache_read_mtok,price_cache_write_mtok)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(project,name) DO UPDATE SET runtime=excluded.runtime,
+		kind=excluded.kind, model_id=excluded.model_id, base_url=excluded.base_url, api_key_env=excluded.api_key_env,
+		effort=excluded.effort, roles=excluded.roles, notes=excluded.notes, price_in_mtok=excluded.price_in_mtok,
+		price_out_mtok=excluded.price_out_mtok, price_cache_read_mtok=excluded.price_cache_read_mtok,
+		price_cache_write_mtok=excluded.price_cache_write_mtok`,
+		m.Project, m.Name, m.Runtime, or(m.Kind, ModelKindEndpoint), m.ModelID, m.BaseURL, m.APIKeyEnv, m.Effort, m.Roles,
+		m.Notes, m.PriceInMtok, m.PriceOutMtok, m.PriceCacheReadMtok, m.PriceCacheWriteMtok)
+	return err
+}
+
+// RemoveModelRow deletes a registry row; false means there was none.
+func (s *SQLite) RemoveModelRow(project, name string) (bool, error) {
+	res, err := s.db.Exec("DELETE FROM hm_models WHERE project=? AND name=?", project, name)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// seedModels registers the models the config names and the built-in defaults: a claude, agy or codex model is the
+// runtime's cli, a pi or omp model the local endpoint (free, price 0). A row that exists is kept.
+func seedModels(db *sql.DB) error {
+	cfg := map[string]string{}
+	rows, err := db.Query(`SELECT key,value FROM hm_config`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			rows.Close()
+			return err
+		}
+		cfg[k] = v
+	}
+	rows.Close()
+	val := func(k string) string {
+		if v := strings.TrimSpace(cfg[k]); v != "" {
+			return v
+		}
+		return strings.TrimSpace(Defaults[k])
+	}
+	rt := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(cfg[k]); v != "" {
+				return v
+			}
+			if v := strings.TrimSpace(Defaults[k]); v != "" {
+				return v
+			}
+		}
+		return RuntimeClaude
+	}
+	base := strings.TrimSpace(cfg["local_base_url"])
+	simpleBase := strings.TrimSpace(cfg["simple_base_url"])
+	seen := map[string]bool{}
+	seed := func(name, runtime, endpoint string) {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return
+		}
+		seen[name] = true
+		kind := ModelKindOf(runtime)
+		m := ModelRow{Name: name, Runtime: runtime, Kind: kind, ModelID: strings.TrimPrefix(name, "local/")}
+		if kind == ModelKindEndpoint {
+			m.BaseURL = endpoint
+			zero := 0.0 // a local llama.cpp endpoint is free, not unpriced
+			m.PriceInMtok, m.PriceOutMtok, m.PriceCacheReadMtok, m.PriceCacheWriteMtok = &zero, &zero, &zero, &zero
+		}
+		_ = insertModelRow(db, m) // a seed never fails the DB open
+	}
+	seed(val("model"), rt("runtime"), base)
+	seed(val("risk_model"), rt("runtime"), base)
+	seed(val("simple_model"), rt("simple_runtime", "runtime"), or(simpleBase, base))
+	seed(val("planner_model"), rt("runtime"), base)
+	seed(val("boss_model"), rt("boss_runtime", "runtime"), base)
+	return nil
+}
+
+func insertModelRow(db *sql.DB, m ModelRow) error {
+	_, err := db.Exec(`INSERT OR IGNORE INTO hm_models(project,name,runtime,kind,model_id,base_url,api_key_env,effort,roles,notes,
+		price_in_mtok,price_out_mtok,price_cache_read_mtok,price_cache_write_mtok) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.Project, m.Name, m.Runtime, or(m.Kind, ModelKindEndpoint), m.ModelID, m.BaseURL, m.APIKeyEnv, m.Effort, m.Roles,
+		m.Notes, m.PriceInMtok, m.PriceOutMtok, m.PriceCacheReadMtok, m.PriceCacheWriteMtok)
+	return err
 }
 
 // RedMain is the red-main record the factory's monitor keeps for a repo (config red_main:<slug>), if any.

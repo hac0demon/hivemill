@@ -356,7 +356,11 @@ func (r *Runner) StartJudge(run *Run) error {
 	if jrt == RuntimeAgy || jrt == RuntimePi || jrt == RuntimeOmp || jrt == RuntimeCodex {
 		return r.runHeadlessJudge(run, jrt, name, model, effort, rel, packet, risky, why)
 	}
-	_, err = r.StartSession(run, Launch{Role: "task-judge", Name: name, Cwd: run.Worktree, Model: model, Effort: effort,
+	rm, err := r.ResolveModel(run.Project, model) // the registry's id and runtime, not the bare name
+	if err != nil {
+		return err
+	}
+	_, err = r.StartSession(run, Launch{Role: "task-judge", Name: name, Cwd: run.Worktree, Model: rm.ModelID, Effort: effort, Runtime: rm.Runtime,
 		PromptFile: filepath.Join(r.Env.Home, "roles", "hivemill", "task-judge.md"), Kickoff: kick,
 		Env: judgeEnv(run), Machine: at.machine}) // the judge stays here, except for a worktree that is only on a clone-mode machine
 	if err == nil {
@@ -379,6 +383,10 @@ func judgeTimeout(r *Runner) time.Duration {
 func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packet string, risky bool, why string) error {
 	r.recordPrompt(run, "judge", "judge", packet)
 	r.printf("JUDGE %s: %s (%s %s, effort %s%s)\n", run.Task, name, jrt, model, effort, riskNote(risky, why))
+	rm, err := r.ResolveModel(run.Project, model) // the registry's id, not the bare name: an agy tier id, or an endpoint id
+	if err != nil {
+		return err
+	}
 
 	prompt := fmt.Sprintf("You are `%s`, the factory task-judge. Judge %s (%s). Read the judge packet %s in your cwd, then answer "+
 		"with one fenced JSON block:\n%s", name, run.Task, run.PRURL, rel, verdictShape)
@@ -394,7 +402,7 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 		var costPath, lastMsg string
 		switch jrt {
 		case RuntimeAgy:
-			argv = []string{"agy", "-p", p, "--model", AgyModelID(model, effort), "--effort", effort, "--mode", "plan", "--sandbox", "--output-format", "json"}
+			argv = []string{"agy", "-p", p, "--model", AgyModelID(rm.ModelID, effort), "--effort", effort, "--mode", "plan", "--sandbox", "--output-format", "json"}
 			// agy reports tokens in its JSON envelope and USD in the statusLine payload: capture both (cliusage.go).
 			ca, cp := AgyCostCapture(r.Env.Home, fmt.Sprintf("%s-a%d", name, attempt))
 			costPath = cp
@@ -404,7 +412,7 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 			lastMsg = filepath.Join(r.Env.Home, "tmp", "codex-judge", fmt.Sprintf("%s-a%d.txt", safeName(name), attempt))
 			_ = os.MkdirAll(filepath.Dir(lastMsg), 0o700)
 			argv = []string{"codex", "exec", "-s", "read-only", "--approve-for-me", "--enable", "hooks", "--dangerously-bypass-hook-trust", "--json", "-o", lastMsg}
-			if m := CodexModelArg(model); m != "" {
+			if m := CodexModelArg(rm.ModelID); m != "" {
 				argv = append(argv, "-m", m)
 			}
 			if eff := CodexEffort(effort); eff != "" {
@@ -412,18 +420,21 @@ func (r *Runner) runHeadlessJudge(run *Run, jrt, name, model, effort, rel, packe
 			}
 			argv = append(argv, p)
 		case RuntimeOmp:
-			argv = []string{"omp", "-p", p, "--model", strings.TrimPrefix(model, "local/"), "--auto-approve", "--no-session"}
+			argv = []string{"omp", "-p", p, "--model", rm.ModelID, "--auto-approve", "--no-session"}
 			if effort != "" {
 				argv = append(argv, "--thinking", effort)
 			}
 		default:
-			argv = []string{"pi", "-p", p, "--model", strings.TrimPrefix(model, "local/")}
+			argv = []string{"pi", "-p", p, "--model", rm.ModelID}
 		}
 		// The judge is a user command: it needs the user's env (HOME, PATH, model keys) plus the run marker. Passing only the
 		// marker left agy without HOME (its log dir failed) and omp without ~/.omp, which is why a judge could hang.
 		envSlice := os.Environ()
 		for k, val := range judgeEnv(run) {
 			envSlice = append(envSlice, k+"="+val)
+		}
+		if rm.Kind == ModelKindEndpoint && rm.BaseURL != "" { // the registry's endpoint, where the judge's runtime reads it
+			envSlice = append(envSlice, "HIVEMILL_LOCAL_BASE_URL="+rm.BaseURL)
 		}
 		rc, out := r.Tools.Sh(run.Worktree, judgeTimeout(r), envSlice, argv...)
 		// The judge spent its tokens whether or not the answer parsed: record the run's usage even on an invalid verdict.

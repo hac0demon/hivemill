@@ -111,6 +111,9 @@ func (r *Runner) TaskRoute(t *Task, round int, changed []string) (rt, model, eff
 		if err := CheckRuntimeModel(srt, sm); err != nil {
 			return "", "", "", false, false, "", err
 		}
+		if err := r.ModelRuntimeAgreement("", sm, srt); err != nil {
+			return "", "", "", false, false, "", err
+		}
 		seff := strings.TrimSpace(r.Store.Cfg("simple_effort"))
 		if seff == "" {
 			seff = eff
@@ -124,6 +127,9 @@ func (r *Runner) TaskRoute(t *Task, round int, changed []string) (rt, model, eff
 	if err := CheckRuntimeModel(baseRT, m); err != nil {
 		return "", "", "", false, false, "", err
 	}
+	if err := r.ModelRuntimeAgreement("", m, baseRT); err != nil {
+		return "", "", "", false, false, "", err
+	}
 	return baseRT, m, eff, false, risky, why, nil
 }
 
@@ -134,6 +140,9 @@ func (r *Runner) JudgeModelFor(jrt string, risky bool) (string, string, error) {
 		m = strings.TrimSpace(r.Store.Cfg("risk_model"))
 	}
 	if err := CheckRuntimeModel(jrt, m); err != nil {
+		return "", "", err
+	}
+	if err := r.ModelRuntimeAgreement("", m, jrt); err != nil { // a model registered on another runtime cannot run here
 		return "", "", err
 	}
 	eff := strings.TrimSpace(r.Store.Cfg("effort"))
