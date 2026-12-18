@@ -229,6 +229,7 @@ CREATE TABLE IF NOT EXISTS hm_session_usage (sid TEXT PRIMARY KEY, task TEXT NOT
   cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_write_tokens INTEGER NOT NULL DEFAULT 0,
   usd REAL, recorded TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS hm_session_usage_task ON hm_session_usage(task);
+CREATE TABLE IF NOT EXISTS hm_decision_reviews (id TEXT PRIMARY KEY, actor TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', reviewed TEXT NOT NULL);
 `
 
 // sqliteTestPragmas are extra pragmas for every connection OpenSQLite and CreateSQLite open. Production leaves it

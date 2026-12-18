@@ -230,3 +230,54 @@ func TestProjectReviewIsOwnerReserved(t *testing.T) {
 		t.Error("an unknown project")
 	}
 }
+
+func TestHaftGatherReadsAndDegrades(t *testing.T) {
+	r, _ := testRunner(t, "")
+	now := time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)
+
+	// Unconfigured haft (empty dir, stub Sh returns 0, "") -> not unread.
+	hw := gatherHaft(r, ReviewOpts{}, now)
+	if hw.Configured || hw.Unread {
+		t.Fatalf("empty dir should not be configured or unread: %+v", hw)
+	}
+
+	// Configured haft with governing-set, change case, evidence path (congruence 1), drift events, and check exit 1.
+	r.Tools.Sh = func(_ string, _ time.Duration, _ []string, argv ...string) (int, string) {
+		if len(argv) < 2 || argv[0] != "haft" {
+			return 1, "unexpected"
+		}
+		switch {
+		case argv[1] == "decision" && argv[2] == "governing-set":
+			return 0, `{"summary":{"conflict_sets":0,"overlap_review_sets":0},"sets":[{"subject_ref":"T-0001","subject_resolution":"explicit_decision_subject_ref","posture":"single_current_authority","operator_required":false,"current_decisions":[{"decision_id":"dec-1","decision_title":"Use KV","status":"active","decision_subject_ref":"T-0001","scope_repair_hint":"use enrich_scope","affected_files":["a.go","b.go"],"claim_lifecycle":{"refresh_due":0}}]}]}`
+		case argv[1] == "drift" && argv[2] == "events":
+			return 0, `{"events":[{"decision_id":"dec-1"}]}`
+		case argv[1] == "check":
+			return 1, `{"stale":[],"drifted":[{"decision_id":"dec-1"}],"unassessed":[]}`
+		case argv[1] == "change" && argv[2] == "case":
+			return 0, `{"choice_result":{"reason":"smallest reversible module","reopen_condition":"breaks"},"evidence_item_refs":["evid-1"],"derived_at":"2026-12-17T10:00:00Z"}`
+		case argv[1] == "evidence" && argv[2] == "path":
+			return 0, `{"evidence":{"id":"evid-1","verdict":"supports","congruence_level":1,"valid_until":"2027-03-31"},"currentness_window":{"status":"current"}}`
+		}
+		return 1, "unknown"
+	}
+	hw = gatherHaft(r, ReviewOpts{HaftDir: t.TempDir()}, now)
+	if !hw.Configured || hw.Unread {
+		t.Fatalf("expected configured and readable haft: %+v", hw)
+	}
+	f, ok := hw.ByDecision["dec-1"]
+	if !ok {
+		t.Fatalf("missing dec-1 in %+v", hw.ByDecision)
+	}
+	if !f.HasCongruence || f.MinCongruence != 1 || f.DriftCount != 1 || !f.InDrifted || f.ScopeRepairHint == "" || len(f.AffectedFiles) != 2 {
+		t.Fatalf("unexpected haft facts: %+v", f)
+	}
+
+	// Failing haft binary degrades to Unread=true.
+	r.Tools.Sh = func(_ string, _ time.Duration, _ []string, _ ...string) (int, string) {
+		return 127, "haft: command not found"
+	}
+	hw = gatherHaft(r, ReviewOpts{HaftDir: t.TempDir()}, now)
+	if !hw.Unread {
+		t.Fatalf("expected Unread=true on haft failure: %+v", hw)
+	}
+}

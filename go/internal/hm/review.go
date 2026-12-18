@@ -2,13 +2,16 @@ package hm
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -308,4 +311,869 @@ func (r *Runner) reviewChanges(run *Run, head, text string) bool {
 	r.resumeAs(run, "judge", "The outside review asked for changes. Fix these, then "+pushAndStop+". Its output:\n"+tail)
 	run.IdleNudges = 0
 	return true
+}
+
+// --- Ranked decision-review queue (`hivemill review`) ---
+
+// ReviewOpts configures Runner.Review.
+type ReviewOpts struct {
+	Project string
+	Limit   int       // max items returned; <= 0 returns all
+	HaftDir string    // override dir for haft; "" uses r.Env.Home
+	All     bool      // include reviewed items
+	From    time.Time // optional [From, To) filter on timestamped items
+	To      time.Time
+	Now     time.Time // deterministic clock for tests; zero uses time.Now()
+}
+
+// Review is the ranked decision-review queue returned by Runner.Review.
+type Review struct {
+	GeneratedAt string       `json:"generated_at"`
+	Haft        string       `json:"haft,omitempty"` // "ok", "unread", or ""
+	Items       []ReviewItem `json:"items"`
+}
+
+// ReviewWhy is one scoring term that contributed to an item's score.
+type ReviewWhy struct {
+	Term   string `json:"term"`
+	Points int    `json:"points"`
+}
+
+// ReviewEvidence is one supporting reference for a decision.
+type ReviewEvidence struct {
+	Ref    string `json:"ref"`
+	Source string `json:"source"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// ReviewItem is one ranked model-made decision for human review.
+type ReviewItem struct {
+	ID         string            `json:"id"`
+	Tier       string            `json:"tier"`
+	TierName   string            `json:"tier_name"`
+	Score      int               `json:"score"`
+	Kind       string            `json:"kind"`
+	Subject    string            `json:"subject"`
+	Project    string            `json:"project,omitempty"`
+	Summary    string            `json:"summary"`
+	At         string            `json:"at"`
+	Why        []ReviewWhy       `json:"why"`
+	Decision   string            `json:"decision"`
+	Reason     string            `json:"reason"`
+	Evidence   []ReviewEvidence  `json:"evidence"`
+	Action     string            `json:"action"`
+	Reversible bool              `json:"reversible"`
+	Reviewed   bool              `json:"reviewed,omitempty"`
+	ReviewedAt string            `json:"reviewed_at,omitempty"`
+	Links      map[string]string `json:"links,omitempty"`
+	atTime     time.Time
+}
+
+type haftDecisionFacts struct {
+	DecisionID             string
+	Title                  string
+	Status                 string
+	SubjectRef             string
+	ScopeRepairHint        string
+	AffectedFiles          []string
+	RefreshDueClaims       int
+	OperatorRequired       bool
+	MissingExplicitSubject bool
+	HasConflict            bool
+	HasOverlap             bool
+	DriftCount             int
+	InStale                bool
+	InDrifted              bool
+	InUnassessed           bool
+	HasCongruence          bool
+	MinCongruence          int
+	Expired                bool
+	NonSupporting          bool
+	ChoiceReason           string
+	ReopenCondition        string
+	EvidenceRefs           []string
+	DerivedAt              string
+	EvidenceDetails        []ReviewEvidence
+}
+
+type haftWorld struct {
+	Configured bool
+	Unread     bool
+	ByDecision map[string]haftDecisionFacts
+	BySubject  map[string][]haftDecisionFacts
+}
+
+func gatherHaft(r *Runner, opts ReviewOpts, now time.Time) haftWorld {
+	w := haftWorld{
+		ByDecision: map[string]haftDecisionFacts{},
+		BySubject:  map[string][]haftDecisionFacts{},
+	}
+	if r == nil || r.Tools.Sh == nil {
+		return w
+	}
+	dir := or(strings.TrimSpace(opts.HaftDir), r.Env.Home)
+	if dir == "" {
+		return w
+	}
+	fi, statErr := os.Lstat(filepath.Join(dir, ".haft"))
+	if fi != nil && fi.Mode()&os.ModeSymlink != 0 {
+		w.Configured = true
+		w.Unread = true
+		return w
+	}
+	rc, out := r.Tools.Sh(dir, 10*time.Second, nil, "haft", "decision", "governing-set", "--json")
+	if rc == 0 && strings.TrimSpace(out) == "" {
+		if opts.HaftDir == "" && errors.Is(statErr, fs.ErrNotExist) {
+			return w
+		}
+		w.Configured = true
+		w.Unread = true
+		return w
+	}
+	w.Configured = true
+	if rc != 0 {
+		w.Unread = true
+		return w
+	}
+	var gov struct {
+		Summary struct {
+			ConflictSets      int `json:"conflict_sets"`
+			OverlapReviewSets int `json:"overlap_review_sets"`
+		} `json:"summary"`
+		Sets []struct {
+			SubjectRef        string `json:"subject_ref"`
+			SubjectResolution string `json:"subject_resolution"`
+			Posture           string `json:"posture"`
+			OperatorRequired  bool   `json:"operator_required"`
+			CurrentDecisions  []struct {
+				DecisionID                string   `json:"decision_id"`
+				DecisionTitle             string   `json:"decision_title"`
+				Status                    string   `json:"status"`
+				DecisionSubjectRef        string   `json:"decision_subject_ref"`
+				DecisionSubjectResolution string   `json:"decision_subject_resolution"`
+				ScopeRepairHint           string   `json:"scope_repair_hint"`
+				AffectedFiles             []string `json:"affected_files"`
+				ClaimLifecycle            struct {
+					RefreshDue int `json:"refresh_due"`
+				} `json:"claim_lifecycle"`
+			} `json:"current_decisions"`
+		} `json:"sets"`
+	}
+	if err := json.Unmarshal([]byte(out), &gov); err != nil {
+		w.Unread = true
+		return w
+	}
+
+	// Read drift events.
+	driftByDec := map[string]int{}
+	if drc, dout := r.Tools.Sh(dir, 10*time.Second, nil, "haft", "drift", "events", "--json"); drc != 0 {
+		w.Unread = true
+	} else {
+		var drift struct {
+			Events []struct {
+				DecisionID        string   `json:"decision_id"`
+				ImpactedDecisions []string `json:"impacted_decisions"`
+				BearerRef         string   `json:"bearer_ref"`
+			} `json:"events"`
+		}
+		if json.Unmarshal([]byte(dout), &drift) != nil {
+			w.Unread = true
+		} else {
+			for _, ev := range drift.Events {
+				if ev.DecisionID != "" {
+					driftByDec[ev.DecisionID]++
+				}
+				for _, id := range ev.ImpactedDecisions {
+					if id != "" {
+						driftByDec[id]++
+					}
+				}
+				if ev.BearerRef != "" {
+					driftByDec[ev.BearerRef]++
+				}
+			}
+		}
+	}
+
+	// Read haft check (exit 0 clean, exit 1 findings).
+	staleSet, driftedSet, unassessedSet := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	if crc, cout := r.Tools.Sh(dir, 10*time.Second, nil, "haft", "check", "--json"); crc != 0 && crc != 1 {
+		w.Unread = true
+	} else {
+		var chk struct {
+			Stale      []json.RawMessage `json:"stale"`
+			Drifted    []json.RawMessage `json:"drifted"`
+			Unassessed []json.RawMessage `json:"unassessed"`
+		}
+		if json.Unmarshal([]byte(cout), &chk) != nil {
+			w.Unread = true
+		} else {
+			collectCheckRefs(chk.Stale, staleSet)
+			collectCheckRefs(chk.Drifted, driftedSet)
+			collectCheckRefs(chk.Unassessed, unassessedSet)
+		}
+	}
+
+	today := now.UTC().Format("2006-01-02")
+	for _, set := range gov.Sets {
+		hasConflict := gov.Summary.ConflictSets > 0 || strings.Contains(set.Posture, "conflict")
+		hasOverlap := gov.Summary.OverlapReviewSets > 0 || len(set.CurrentDecisions) > 1 || strings.Contains(set.Posture, "overlap")
+		for _, dec := range set.CurrentDecisions {
+			if dec.DecisionID == "" {
+				continue
+			}
+			subj := or(dec.DecisionSubjectRef, set.SubjectRef)
+			f := haftDecisionFacts{
+				DecisionID:             dec.DecisionID,
+				Title:                  dec.DecisionTitle,
+				Status:                 dec.Status,
+				SubjectRef:             subj,
+				ScopeRepairHint:        dec.ScopeRepairHint,
+				AffectedFiles:          slices.Clone(dec.AffectedFiles),
+				RefreshDueClaims:       dec.ClaimLifecycle.RefreshDue,
+				OperatorRequired:       set.OperatorRequired,
+				MissingExplicitSubject: set.SubjectResolution == "missing_explicit_subject" || dec.DecisionSubjectResolution == "missing_explicit_subject",
+				HasConflict:            hasConflict,
+				HasOverlap:             hasOverlap,
+				DriftCount:             driftByDec[dec.DecisionID] + driftByDec[subj],
+				InStale:                staleSet[dec.DecisionID],
+				InDrifted:              driftedSet[dec.DecisionID],
+				InUnassessed:           unassessedSet[dec.DecisionID],
+			}
+			if crc, cout := r.Tools.Sh(dir, 10*time.Second, nil, "haft", "change", "case", dec.DecisionID, "--json"); crc != 0 {
+				w.Unread = true
+			} else {
+				var cc struct {
+					ChoiceResult struct {
+						Reason          string `json:"reason"`
+						ReopenCondition string `json:"reopen_condition"`
+					} `json:"choice_result"`
+					EvidenceItemRefs []string `json:"evidence_item_refs"`
+					DerivedAt        string   `json:"derived_at"`
+				}
+				if json.Unmarshal([]byte(cout), &cc) != nil {
+					w.Unread = true
+				} else {
+					f.ChoiceReason = cc.ChoiceResult.Reason
+					f.ReopenCondition = cc.ChoiceResult.ReopenCondition
+					f.EvidenceRefs = cc.EvidenceItemRefs
+					f.DerivedAt = cc.DerivedAt
+				}
+			}
+			for _, evidRef := range f.EvidenceRefs {
+				if staleSet[evidRef] {
+					f.InStale = true
+				}
+				if driftedSet[evidRef] {
+					f.InDrifted = true
+				}
+				if unassessedSet[evidRef] {
+					f.InUnassessed = true
+				}
+				if erc, eout := r.Tools.Sh(dir, 10*time.Second, nil, "haft", "evidence", "path", dec.DecisionID, evidRef, "--json"); erc != 0 {
+					w.Unread = true
+				} else {
+					var ep struct {
+						Evidence struct {
+							ID              string `json:"id"`
+							Verdict         string `json:"verdict"`
+							CongruenceLevel *int   `json:"congruence_level"`
+							ValidUntil      string `json:"valid_until"`
+						} `json:"evidence"`
+						CurrentnessWindow struct {
+							Status string `json:"status"`
+						} `json:"currentness_window"`
+					}
+					if json.Unmarshal([]byte(eout), &ep) != nil {
+						w.Unread = true
+						continue
+					}
+					detail := ""
+					if ep.Evidence.CongruenceLevel != nil {
+						c := *ep.Evidence.CongruenceLevel
+						if !f.HasCongruence || c < f.MinCongruence {
+							f.MinCongruence = c
+						}
+						f.HasCongruence = true
+						detail = fmt.Sprintf("congruence %d", c)
+					}
+					if ep.Evidence.Verdict != "" && ep.Evidence.Verdict != "supports" {
+						f.NonSupporting = true
+						if detail != "" {
+							detail += ", "
+						}
+						detail += "verdict " + ep.Evidence.Verdict
+					}
+					if ep.CurrentnessWindow.Status == "expired" || (ep.Evidence.ValidUntil != "" && ep.Evidence.ValidUntil < today) {
+						f.Expired = true
+						if detail != "" {
+							detail += ", "
+						}
+						detail += "expired " + ep.Evidence.ValidUntil
+					}
+					f.EvidenceDetails = append(f.EvidenceDetails, ReviewEvidence{
+						Ref:    evidRef,
+						Source: "haft",
+						Detail: detail,
+					})
+				}
+			}
+			w.ByDecision[dec.DecisionID] = f
+			if subj != "" {
+				w.BySubject[subj] = append(w.BySubject[subj], f)
+			}
+		}
+	}
+	return w
+}
+
+func collectCheckRefs(items []json.RawMessage, dst map[string]bool) {
+	for _, raw := range items {
+		var s string
+		if json.Unmarshal(raw, &s) == nil && s != "" {
+			dst[s] = true
+			continue
+		}
+		var obj map[string]any
+		if json.Unmarshal(raw, &obj) == nil {
+			for _, k := range []string{"decision_id", "id", "ref", "evidence_id", "artifact_ref"} {
+				if v, _ := obj[k].(string); v != "" {
+					dst[v] = true
+				}
+			}
+		}
+	}
+}
+
+type reviewCandidate struct {
+	ID                         string
+	Kind                       string
+	Subject                    string
+	Project                    string
+	Summary                    string
+	Decision                   string
+	Reason                     string
+	Action                     string
+	Reversible                 bool
+	At                         time.Time
+	Evidence                   []ReviewEvidence
+	Links                      map[string]string
+	AffectedFiles              []string
+	AffectedTasks              int
+	USDDelta                   float64
+	UnpricedSpend              bool
+	NeedsReason                bool
+	OwnerBoundary              bool
+	ChangedProtectionOrGuardTest bool
+	IsBudgetOrMoneyCfg         bool
+	T3AutoMerge                bool
+	NonRevertibleMerge         bool
+	NoRevertPath               bool
+	IsJudgeMerge               bool
+	RiskyOrT3                  bool
+	IsBossMerge                bool
+	IsMergeNote                bool
+	IsOwnerProposalAsk         bool
+	JudgeVerdictInvalid        bool
+	HaftDegradedDiagnostic     bool
+}
+
+func (r *Runner) gatherCandidates(hw haftWorld) (candidates []reviewCandidate, lastOwnerSaid time.Time, reviewed map[string]string) {
+	reviewed = map[string]string{}
+	runsByTask := map[string]Run{}
+	if r.Store != nil {
+		if runs, err := r.Store.Runs(); err == nil {
+			for _, run := range runs {
+				runsByTask[run.Task] = run
+			}
+		}
+	}
+
+	taskProject := func(task string) string {
+		if run, ok := runsByTask[task]; ok && run.Project != "" {
+			return run.Project
+		}
+		if r.Store != nil && task != "" {
+			if t, err := r.Store.Task(task); err == nil && t != nil {
+				return t.Project
+			}
+		}
+		return ""
+	}
+
+	unpricedByTask := map[string]bool{}
+	autoRevertOn := r.Store != nil && r.Store.Cfg("auto_revert") == "on"
+	autoRevertExplicitOff := false
+	standingByTask := map[string]int64{}
+
+	sq, sqErr := r.sq()
+	if sqErr == nil && sq != nil && sq.db != nil {
+		rows, err := sq.db.Query(`SELECT id, reviewed FROM hm_decision_reviews`)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, ts string
+				if rows.Scan(&id, &ts) == nil && id != "" {
+					reviewed[id] = ts
+				}
+			}
+		}
+		var arVal string
+		if sq.db.QueryRow(`SELECT value FROM hm_config WHERE key='auto_revert'`).Scan(&arVal) == nil && arVal == "off" {
+			autoRevertExplicitOff = true
+		}
+		uRows, err := sq.db.Query(`SELECT task, COUNT(*), SUM(CASE WHEN usd IS NULL THEN 1 ELSE 0 END) FROM hm_session_usage GROUP BY task`)
+		if err == nil {
+			defer uRows.Close()
+			for uRows.Next() {
+				var t string
+				var cnt, nullCnt int
+				if uRows.Scan(&t, &cnt, &nullCnt) == nil && t != "" && (cnt == 0 || nullCnt > 0) {
+					unpricedByTask[t] = true
+				}
+			}
+		}
+		sRows, err := sq.db.Query(`SELECT id, tasks FROM hm_standing_approvals`)
+		if err == nil {
+			defer sRows.Close()
+			for sRows.Next() {
+				var id int64
+				var tasksJSON string
+				if sRows.Scan(&id, &tasksJSON) == nil {
+					var ts []string
+					if json.Unmarshal([]byte(tasksJSON), &ts) == nil {
+						for _, t := range ts {
+							standingByTask[t] = id
+						}
+					}
+				}
+			}
+		}
+	}
+
+	evs, _ := r.Log.Read()
+	seenBossKey := map[string]int{}
+	seenBudgetTask := map[string]bool{}
+	seenMergeTask := map[string]bool{}
+
+	for idx, e := range evs {
+		at, err := time.Parse(time.RFC3339, e.TS)
+		if err != nil {
+			at = time.Time{}
+		}
+		if e.Event == "owner.said" && !at.IsZero() && at.After(lastOwnerSaid) {
+			lastOwnerSaid = at
+		}
+		by, _ := e.Data["by"].(string)
+		if by == "owner" || by == ownerViaBoss {
+			continue
+		}
+		if sha, _ := e.Data["sha256"].(string); sha != "" && e.Event != "owner.said" {
+			continue
+		}
+		switch e.Event {
+		case "boss.decision":
+			if by != BossName && e.Role != BossName {
+				continue
+			}
+			cmd, _ := e.Data["command"].(string)
+			reason, _ := e.Data["reason"].(string)
+			subj := or(e.TaskID, or(e.Project, strData(e.Data, "key")))
+			if subj == "" {
+				subj = cmd
+			}
+			proj := or(e.Project, taskProject(e.TaskID))
+			c := reviewCandidate{
+				ID:            fmt.Sprintf("boss-%s-%s-%d", sanitizeID(cmd), sanitizeID(subj), idx),
+				Kind:          "boss-decision",
+				Subject:       subj,
+				Project:       proj,
+				Summary:       fmt.Sprintf("boss %s %s", cmd, subj),
+				Decision:      fmt.Sprintf("boss ran %s on %s", cmd, subj),
+				Reason:        reason,
+				Action:        "accept, or review in boss chat",
+				Reversible:    true,
+				At:            at,
+				NeedsReason:   true,
+				AffectedTasks: boolInt(e.TaskID != ""),
+				Evidence:      []ReviewEvidence{{Ref: "events.jsonl:boss.decision", Source: "events"}},
+				Links:         map[string]string{"events": "boss.decision"},
+			}
+			classifyBossCommand(&c, cmd, e.Data, autoRevertOn, autoRevertExplicitOff)
+			if e.TaskID != "" && unpricedByTask[e.TaskID] {
+				c.UnpricedSpend = true
+			}
+			key := tsKey(e.TS) + "|" + subj + "|" + cmd
+			seenBossKey[key] = len(candidates)
+			if cmd == "task budget" && e.TaskID != "" {
+				seenBudgetTask[e.TaskID] = true
+			}
+			if cmd == "merge" && e.TaskID != "" {
+				seenMergeTask[e.TaskID] = true
+			}
+			candidates = append(candidates, c)
+
+		case "ci_gate.boss_retry":
+			if by != BossName {
+				continue
+			}
+			reason, _ := e.Data["reason"].(string)
+			head, _ := e.Data["head"].(string)
+			c := reviewCandidate{
+				ID:            fmt.Sprintf("gate-retry-%s-%d", sanitizeID(e.TaskID), idx),
+				Kind:          "gate-retry",
+				Subject:       e.TaskID,
+				Project:       taskProject(e.TaskID),
+				Summary:       fmt.Sprintf("boss gate retry %s at %.7s", e.TaskID, head),
+				Decision:      fmt.Sprintf("boss retried gate for %s at %.7s", e.TaskID, head),
+				Reason:        reason,
+				Action:        fmt.Sprintf("accept, or `hivemill run stop %s`", e.TaskID),
+				Reversible:    true,
+				At:            at,
+				NeedsReason:   true,
+				AffectedTasks: 1,
+				Evidence:      []ReviewEvidence{{Ref: "events.jsonl:ci_gate.boss_retry", Source: "events"}},
+			}
+			candidates = append(candidates, c)
+
+		case "task.budget", autoExtendEvent:
+			if by != BossName && by != autoByRunner {
+				continue
+			}
+			if seenBudgetTask[e.TaskID] {
+				continue
+			}
+			seenBudgetTask[e.TaskID] = true
+			usd, _ := e.Data["usd"].(float64)
+			oldUSD, _ := e.Data["task_budget_usd"].(float64)
+			reason, _ := e.Data["reason"].(string)
+			c := reviewCandidate{
+				ID:                 fmt.Sprintf("budget-%s-%d", sanitizeID(e.TaskID), idx),
+				Kind:               "budget",
+				Subject:            e.TaskID,
+				Project:            taskProject(e.TaskID),
+				Summary:            fmt.Sprintf("%s set %s budget $%.2f", by, e.TaskID, usd),
+				Decision:           fmt.Sprintf("%s set task budget for %s to $%.2f", by, e.TaskID, usd),
+				Reason:             reason,
+				Action:             fmt.Sprintf("accept, or `hivemill run stop %s`", e.TaskID),
+				Reversible:         true,
+				At:                 at,
+				IsBudgetOrMoneyCfg: true,
+				USDDelta:           math.Max(0, usd-oldUSD),
+				NeedsReason:        true,
+				UnpricedSpend:      unpricedByTask[e.TaskID],
+				AffectedTasks:      1,
+				Evidence:           []ReviewEvidence{{Ref: fmt.Sprintf("hm_task_budget:%s", e.TaskID), Source: "db"}},
+				Links:              map[string]string{"db": "hm_task_budget:" + e.TaskID},
+			}
+			candidates = append(candidates, c)
+
+		case "run.merged", "pr.merged":
+			unattended, _ := e.Data["unattended"].(bool)
+			if by != BossName && !unattended {
+				continue
+			}
+			if seenMergeTask[e.TaskID] {
+				continue
+			}
+			seenMergeTask[e.TaskID] = true
+			reason, _ := e.Data["reason"].(string)
+			run, hasRun := runsByTask[e.TaskID]
+			t3Auto := unattended || (hasRun && run.Unattended)
+			noRevert := !autoRevertOn && (!hasRun || run.RevertedBy == "")
+			ev := []ReviewEvidence{{Ref: "events.jsonl:" + e.Event, Source: "events"}}
+			if sid, ok := standingByTask[e.TaskID]; ok {
+				ev = append(ev, ReviewEvidence{Ref: fmt.Sprintf("hm_standing_approvals:%d", sid), Source: "db"})
+			}
+			c := reviewCandidate{
+				ID:                 fmt.Sprintf("merge-%s-%d", sanitizeID(e.TaskID), idx),
+				Kind:               "merge",
+				Subject:            e.TaskID,
+				Project:            or(e.Project, taskProject(e.TaskID)),
+				Summary:            fmt.Sprintf("merged %s", e.TaskID),
+				Decision:           fmt.Sprintf("merged %s", e.TaskID),
+				Reason:             reason,
+				Action:             "accept, or revert merge commit if needed",
+				Reversible:         autoRevertOn,
+				At:                 at,
+				T3AutoMerge:        t3Auto,
+				IsBossMerge:        by == BossName,
+				NonRevertibleMerge: autoRevertExplicitOff || noRevert,
+				NoRevertPath:       noRevert,
+				UnpricedSpend:      unpricedByTask[e.TaskID],
+				AffectedTasks:      1,
+				Evidence:           ev,
+			}
+			if t3Auto {
+				c.Summary = fmt.Sprintf("unattended T3 merge %s", e.TaskID)
+				c.Decision = fmt.Sprintf("runner merged T3 task %s without owner", e.TaskID)
+			}
+			candidates = append(candidates, c)
+
+		case "merge.note", "judge.unasked_ok":
+			note, _ := e.Data["note"].(string)
+			if note == "" {
+				note, _ = e.Data["why"].(string)
+			}
+			c := reviewCandidate{
+				ID:            fmt.Sprintf("note-%s-%d", sanitizeID(e.TaskID), idx),
+				Kind:          "merge-note",
+				Subject:       e.TaskID,
+				Project:       or(e.Project, taskProject(e.TaskID)),
+				Summary:       fmt.Sprintf("merged with note %s", e.TaskID),
+				Decision:      fmt.Sprintf("merged %s with note: %s", e.TaskID, oneLine(note, 120)),
+				Reason:        note,
+				Action:        "accept, or open follow-up task",
+				Reversible:    true,
+				At:            at,
+				IsMergeNote:   true,
+				AffectedTasks: 1,
+				Evidence:      []ReviewEvidence{{Ref: "events.jsonl:" + e.Event, Source: "events"}},
+			}
+			candidates = append(candidates, c)
+		}
+	}
+
+	// SQLite queries (guarded against missing tables in minimal test DBs).
+	if sqErr == nil && sq != nil && sq.db != nil {
+		// events WHERE action='boss-decision'
+		if rows, err := sq.db.Query(`SELECT id, ts, entity_id, detail FROM events WHERE action='boss-decision' ORDER BY id DESC`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var ts, eid, detail string
+				if rows.Scan(&id, &ts, &eid, &detail) != nil {
+					continue
+				}
+				key := tsKey(ts) + "|" + eid + "|"
+				matched := false
+				for k, ci := range seenBossKey {
+					if strings.HasPrefix(k, key) {
+						candidates[ci].Evidence = append(candidates[ci].Evidence, ReviewEvidence{Ref: fmt.Sprintf("events:%d", id), Source: "db"})
+						if candidates[ci].Links == nil {
+							candidates[ci].Links = map[string]string{}
+						}
+						candidates[ci].Links["db"] = fmt.Sprintf("events:%d", id)
+						matched = true
+						break
+					}
+				}
+				if matched {
+					continue
+				}
+				at, _ := time.Parse(time.RFC3339, ts)
+				c := reviewCandidate{
+					ID:            fmt.Sprintf("event-%d", id),
+					Kind:          "boss-decision",
+					Subject:       eid,
+					Project:       taskProject(eid),
+					Summary:       oneLine(detail, 100),
+					Decision:      detail,
+					Reason:        detail,
+					Action:        "accept, or review in boss chat",
+					Reversible:    true,
+					At:            at,
+					AffectedTasks: boolInt(strings.HasPrefix(eid, "T-")),
+					Evidence:      []ReviewEvidence{{Ref: fmt.Sprintf("events:%d", id), Source: "db"}},
+					Links:         map[string]string{"db": fmt.Sprintf("events:%d", id)},
+				}
+				if strings.Contains(strings.ToLower(detail), "budget") {
+					c.IsBudgetOrMoneyCfg = true
+				}
+				candidates = append(candidates, c)
+			}
+		}
+
+		// hm_task_budget
+		if rows, err := sq.db.Query(`SELECT task, usd, owner_words, recorded_by, recorded FROM hm_task_budget WHERE recorded_by NOT IN ('owner', 'owner (via boss)')`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var task, words, by, rec string
+				var usd float64
+				if rows.Scan(&task, &usd, &words, &by, &rec) != nil || seenBudgetTask[task] {
+					continue
+				}
+				at, _ := time.Parse(time.RFC3339, rec)
+				candidates = append(candidates, reviewCandidate{
+					ID:                 "budget-" + sanitizeID(task),
+					Kind:               "budget",
+					Subject:            task,
+					Project:            taskProject(task),
+					Summary:            fmt.Sprintf("%s set %s budget $%.2f", by, task, usd),
+					Decision:           fmt.Sprintf("%s set task budget for %s to $%.2f", by, task, usd),
+					Reason:             words,
+					Action:             fmt.Sprintf("accept, or `hivemill run stop %s`", task),
+					Reversible:         true,
+					At:                 at,
+					IsBudgetOrMoneyCfg: true,
+					USDDelta:           usd,
+					NeedsReason:        true,
+					UnpricedSpend:      unpricedByTask[task],
+					AffectedTasks:      1,
+					Evidence:           []ReviewEvidence{{Ref: "hm_task_budget:" + task, Source: "db"}},
+					Links:              map[string]string{"db": "hm_task_budget:" + task},
+				})
+			}
+		}
+
+		// verdicts (collapse duplicates per task_id + head_sha + verdict)
+		if rows, err := sq.db.Query(`SELECT id, task_id, verdict, head_sha, summary, author, created FROM verdicts WHERE author NOT IN ('owner', 'owner (via boss)', 'hivemill') ORDER BY id DESC`); err == nil {
+			defer rows.Close()
+			seenVerdict := map[string]bool{}
+			for rows.Next() {
+				var id int64
+				var task, verdict, head, summary, author, created string
+				if rows.Scan(&id, &task, &verdict, &head, &summary, &author, &created) != nil {
+					continue
+				}
+				vkey := task + "|" + head + "|" + verdict
+				if seenVerdict[vkey] {
+					continue
+				}
+				seenVerdict[vkey] = true
+				at, _ := time.Parse(time.RFC3339, created)
+				run := runsByTask[task]
+				riskyOrT3 := run.Risky || strings.EqualFold(run.Tier, "T3")
+				isMerge := strings.EqualFold(verdict, "pass") || strings.EqualFold(verdict, "MERGE")
+				lowSum := strings.ToLower(summary)
+				invalid := strings.Contains(lowSum, "no valid verdict") || strings.Contains(lowSum, "invalid")
+				c := reviewCandidate{
+					ID:                  fmt.Sprintf("verdict-%d", id),
+					Kind:                "verdict",
+					Subject:             task,
+					Project:             or(run.Project, taskProject(task)),
+					Summary:             fmt.Sprintf("%s verdict %s on %s", author, verdict, task),
+					Decision:            fmt.Sprintf("%s answered %s for %s (%.7s)", author, verdict, task, head),
+					Reason:              oneLine(summary, 200),
+					Action:              fmt.Sprintf("accept, or inspect `hivemill task show %s`", task),
+					Reversible:          true,
+					At:                  at,
+					IsJudgeMerge:        isMerge,
+					RiskyOrT3:           riskyOrT3,
+					JudgeVerdictInvalid: invalid,
+					AffectedTasks:       1,
+					Evidence:            []ReviewEvidence{{Ref: fmt.Sprintf("verdicts:%d", id), Source: "db"}},
+					Links:               map[string]string{"db": fmt.Sprintf("verdicts:%d", id)},
+				}
+				candidates = append(candidates, c)
+			}
+		}
+
+		// hm_asks (open owner-targeted asks with model-proposed action)
+		if rows, err := sq.db.Query(`SELECT id, project, task, question, asked_by, asked, action FROM hm_asks WHERE status='open' AND to_role='owner' AND asked_by!='owner' AND action!=''`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				var proj, task, question, askedBy, asked, action string
+				if rows.Scan(&id, &proj, &task, &question, &askedBy, &asked, &action) != nil {
+					continue
+				}
+				at, _ := time.Parse(time.RFC3339, asked)
+				subj := or(task, or(proj, fmt.Sprintf("#%d", id)))
+				candidates = append(candidates, reviewCandidate{
+					ID:                 fmt.Sprintf("ask-%d", id),
+					Kind:               "ask",
+					Subject:            subj,
+					Project:            proj,
+					Summary:            fmt.Sprintf("ask #%d (%s): %s", id, askedBy, oneLine(question, 80)),
+					Decision:           fmt.Sprintf("%s proposed `%s`: %s", askedBy, action, oneLine(question, 120)),
+					Reason:             oneLine(question, 200),
+					Action:             fmt.Sprintf("answer: `hivemill ask answer %d --owner-words '...' '...'`", id),
+					Reversible:         true,
+					At:                 at,
+					IsOwnerProposalAsk: true,
+					AffectedTasks:      boolInt(task != ""),
+					Evidence:           []ReviewEvidence{{Ref: fmt.Sprintf("hm_asks:%d", id), Source: "db"}},
+					Links:              map[string]string{"db": fmt.Sprintf("hm_asks:%d", id)},
+				})
+			}
+		}
+	}
+
+	// Standalone haft decisions.
+	for decID, f := range hw.ByDecision {
+		at, _ := time.Parse(time.RFC3339, f.DerivedAt)
+		ev := append([]ReviewEvidence{{Ref: decID, Source: "haft", Detail: f.Status}}, f.EvidenceDetails...)
+		c := reviewCandidate{
+			ID:            "haft-" + sanitizeID(decID),
+			Kind:          "haft",
+			Subject:       or(f.SubjectRef, decID),
+			Project:       taskProject(f.SubjectRef),
+			Summary:       fmt.Sprintf("haft %s (%s)", decID, or(f.Title, f.Status)),
+			Decision:      or(f.Title, decID),
+			Reason:        f.ChoiceReason,
+			Action:        fmt.Sprintf("accept, or run `haft change case %s --json`", decID),
+			Reversible:    true,
+			At:            at,
+			AffectedFiles: f.AffectedFiles,
+			AffectedTasks: boolInt(strings.HasPrefix(f.SubjectRef, "T-")),
+			Evidence:      ev,
+			Links:         map[string]string{"haft_case": "haft change case " + decID + " --json"},
+		}
+		candidates = append(candidates, c)
+	}
+
+	return candidates, lastOwnerSaid, reviewed
+}
+
+func classifyBossCommand(c *reviewCandidate, cmd string, data map[string]any, autoRevertOn, autoRevertExplicitOff bool) {
+	low := strings.ToLower(cmd)
+	switch {
+	case strings.Contains(low, "guard") || strings.Contains(low, "deny") || strings.Contains(low, "workflow") ||
+		strings.Contains(low, "release") || strings.Contains(low, "t3_auto_merge") ||
+		strings.Contains(low, "max_seven_day_pct") || strings.Contains(low, "max_five_hour_pct") ||
+		strings.Contains(low, "project gate") || strings.Contains(low, "project review") ||
+		strings.Contains(low, "resume") || strings.Contains(low, "goal approve") ||
+		strings.Contains(low, "alert_cmd") || strings.Contains(low, "token") || strings.Contains(low, "secret"):
+		c.OwnerBoundary = true
+		if strings.Contains(low, "guard") || strings.Contains(low, "deny") {
+			c.ChangedProtectionOrGuardTest = true
+		}
+	case cmd == "task budget" || cmd == "config task_budget_usd":
+		c.IsBudgetOrMoneyCfg = true
+		oldV, _ := data["old"].(float64)
+		newV, _ := data["new"].(float64)
+		if newV == 0 {
+			newV, _ = data["usd"].(float64)
+		}
+		c.USDDelta = math.Max(0, newV-oldV)
+		if c.Subject != "" {
+			c.Action = fmt.Sprintf("accept, or `hivemill config task_budget_usd %.0f --owner-words '...'`", oldV)
+		}
+	case cmd == "merge":
+		c.IsBossMerge = true
+		c.NoRevertPath = !autoRevertOn
+		c.NonRevertibleMerge = autoRevertExplicitOff || !autoRevertOn
+		c.Reversible = autoRevertOn
+	case cmd == "task update --reserve" || cmd == "task update --unreserve" || cmd == "task update --acceptance" || cmd == "project checks" || cmd == "gate retry" || cmd == "task retry":
+		// T4 routine
+	}
+}
+
+func strData(m map[string]any, k string) string {
+	s, _ := m[k].(string)
+	return s
+}
+
+func tsKey(ts string) string {
+	if len(ts) >= 16 {
+		return ts[:16]
+	}
+	return ts
+}
+
+func sanitizeID(s string) string {
+	return strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, s)
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
