@@ -37,6 +37,7 @@ var rolesCommandTree = map[string][]string{
 	"redmain":  {"fix"},
 	"mainci":   {"recheck"},
 	"release":  {"promote"},
+	"review":   {"ack"},
 	"run":      {"status", "handoff", "stop", "repair", "hook-session"},
 	"spend":    {"polling"},
 	"standby":  {"check"},

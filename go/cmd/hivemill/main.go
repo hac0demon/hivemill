@@ -54,6 +54,7 @@
 //	hivemill brief [--since-cursor]                     the factory at a glance: asks, held and failed runs, drain, usage, queue
 //	hivemill herdr names                                space and tab names the Herdr app should show, as JSON
 //	hivemill digest [--date D] [--json] [--send]        the morning digest of one day (default yesterday)
+//	hivemill review [--project P] [--limit N] [--all] [--json] [--haft DIR] | review ack ID [--note TEXT]   ranked model decisions for human review
 //	hivemill obs [--listen HOST] [--port N] [--json] | obs pull --from HOST:PATH | obs sources   read-only page, multi-machine roll-up
 //	hivemill obs --hub [--peers URL,URL] [--listen HOST] [--port N]   only the All factories page, over other factories' obs
 //	hivemill otel export [--since D] [--endpoint URL] [--pulled] [--dry-run]       tasks as OpenTelemetry traces
@@ -106,7 +107,7 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		"redmain fix OWNER/NAME T-id | mainci recheck PROJECT --reason TEXT [--again] | lesson list|show|add|edit|verify|reopen|link|apply | report [--json] | report flow [--days N] [--project P] [--json] | branches audit [--project ID] [--json] | branches prune [--project ID] [--apply] [--remote|--local|--all] [--json] | spend polling [--since D] [--top N] [--json] | eval T-1234 [--judge-only|--review-only] | task lint|add|list|show|update|cancel|budget | upstream add|status|serve | goal new|list|show|tokens|edit|close|status|approve | " +
 		"project add|list|gate|checks | machine add NAME --mode clone | config [KEY [VALUE]] | daemon [--take-over] | standby check --from HOST[:DIR] | health [--alert] | drain [--status|--project ID] | resume [--project ID] | release promote | run --project ID [--no-start] | " +
 		"update [--check|--rollback [REASON]] | clean [--dry-run] | backup | restore <snapshot> [--dry-run] | init [--home DIR] | launchd daemon|digest|health|obs | planner start|stop|status|wake|done ID... [--note TEXT] | " +
-		"herdr names | inbox [--all|--peek|--full|--show M123|--limit N] | ask add|list|answer|withdraw | boss start|stop|status | brief [--since-cursor] | digest [--date YYYY-MM-DD] [--json] [--send] | pr create|body|ready | " +
+		"herdr names | inbox [--all|--peek|--full|--show M123|--limit N] | ask add|list|answer|withdraw | boss start|stop|status | brief [--since-cursor] | digest [--date YYYY-MM-DD] [--json] [--send] | review [--project P] [--limit N] [--all] [--json] [--haft DIR] | review ack ID [--note TEXT] | pr create|body|ready | " +
 		"guard --home DIR --role ROLE | guard export | check public-text --home DIR REMOTE URL | affected --base REF | " +
 		"proofs touched --base REF [--root DIR] [--ios-dir DIR --xcode-workspace PATH|--xcode-project PATH --xcode-scheme NAME] | " +
 		"obs --preview | obs [--listen HOST] [--port N] [--json] | obs --hub [--peers URL,URL] | obs pull --from HOST:PATH [--as NAME] | obs sources | " +
@@ -609,6 +610,8 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 		return cmdBrief(r, args[1:], stdout, stderr)
 	case "digest":
 		return cmdDigest(r, args[1:], stdout, stderr)
+	case "review":
+		return cmdReview(r, args[1:], stdout, stderr)
 	case "obs": // read-only page, JSON portfolio, pull other machines (docs/hivemill-observability.md)
 		return cmdObs(r, args[1:], stdout, stderr)
 	case "spend":
