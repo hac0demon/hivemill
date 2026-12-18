@@ -12,13 +12,34 @@ import (
 
 func cmdReview(r *hm.Runner, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "ack" {
-		fs := newFlags("review ack", stderr)
-		note := fs.String("note", "", "acknowledgement note")
-		if fs.Parse(args[1:]) != nil || fs.NArg() != 1 {
+		var id, note string
+		for i := 1; i < len(args); i++ {
+			a := args[i]
+			switch {
+			case a == "--note":
+				if i+1 >= len(args) {
+					fmt.Fprintln(stderr, "usage: hivemill review ack ID [--note TEXT]")
+					return 2
+				}
+				note = args[i+1]
+				i++
+			case strings.HasPrefix(a, "--note="):
+				note = strings.TrimPrefix(a, "--note=")
+			case strings.HasPrefix(a, "-"):
+				fmt.Fprintln(stderr, "usage: hivemill review ack ID [--note TEXT]")
+				return 2
+			case id == "":
+				id = a
+			default:
+				fmt.Fprintln(stderr, "usage: hivemill review ack ID [--note TEXT]")
+				return 2
+			}
+		}
+		if id == "" {
 			fmt.Fprintln(stderr, "usage: hivemill review ack ID [--note TEXT]")
 			return 2
 		}
-		item, err := r.ReviewAck(fs.Arg(0), *note, time.Now())
+		item, err := r.ReviewAck(id, note, time.Now())
 		if err != nil {
 			return fail(stderr, err)
 		}

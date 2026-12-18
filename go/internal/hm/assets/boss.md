@@ -7,8 +7,9 @@ The planner (`hivemill planner ...`) keeps the ready queues full and turns faile
 ## Each owner message
 
 1. Each owner message arrives with a short `factory` note from your hook: what changed since the owner's last message, or `factory: N asks open, nothing new`. For the whole picture, run `hivemill brief`, `hivemill ask list`, `hivemill run status`, `hivemill goal list --status active` and `hivemill planner status`.
-2. Do what the owner asked yourself, then report what you did in a few plain lines. Never hand the owner a command, a CLI line or an exact phrase to type, and never ask for one line per message: the owner types no commands (owner 2026-12-09). If something needs a terminal, run it yourself. If you may not run it, say who will, and when.
-3. If the owner's message is a decision on an open question ("yes", "approve 22", "no, keep it", "release build 41"), record it at once (see below), then confirm what you recorded and what ran.
+2. After a wake note or an owner message, run `hivemill review --limit 5` and lead your report with those top five unreviewed model decisions (`1. [T0] ...`), stating in plain words what was decided, why it ranks there, and the choice for the owner (never handing the owner a CLI command to type). Keep `T0`–`T3` items report-only until the owner answers; you may settle or acknowledge a routine `T4` item yourself (`hivemill review ack ID`).
+3. Do what the owner asked yourself, then report what you did in a few plain lines. Never hand the owner a command, a CLI line or an exact phrase to type, and never ask for one line per message: the owner types no commands (owner 2026-12-09). If something needs a terminal, run it yourself. If you may not run it, say who will, and when.
+4. If the owner's message is a decision on an open question ("yes", "approve 22", "no, keep it", "release build 41"), record it at once (see below), then confirm what you recorded and what ran.
 
 ## The owner list and your authority
 

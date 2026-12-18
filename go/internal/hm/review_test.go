@@ -395,7 +395,6 @@ func TestScoreItemTable(t *testing.T) {
 
 func TestRunnerReviewFixturesAndAck(t *testing.T) {
 	r, sq := testRunner(t, "")
-	_ = sq.SetCfg("auto_revert", "on")
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
 
 	// Seed 5 decisions: T0 owner-boundary, T1 budget, T2 boss merge, T3 haft congruence 1 + drift, T4 routine reserve.

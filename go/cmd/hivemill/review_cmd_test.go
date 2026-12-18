@@ -40,10 +40,30 @@ func TestCmdReviewJSONLimitAndDegrade(t *testing.T) {
 		t.Fatalf("expected haft: unread degraded item, got %+v", rev)
 	}
 
-	// Ack the item and confirm default hides it while --all shows it.
+	// Seed a budget decision in hm_task_budget so review ack has a persistent item.
+	s, err = hm.OpenSQLite(dbp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Event("boss", "task", "T-0001", "boss-decision", "boss set task_budget_usd 5 -> 18: zz-test"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+
+	// Default review lists the seeded item; ack hides it.
 	out.Reset()
 	errs.Reset()
-	if code := Main([]string{"review", "ack", "--note", "checked", rev.Items[0].ID}, strings.NewReader(""), &out, &errs); code != 0 {
+	if code := Main([]string{"review", "--json", "--limit", "5"}, strings.NewReader(""), &out, &errs); code != 0 {
+		t.Fatalf("review --json exited %d: %s", code, errs.String())
+	}
+	var rev2 hm.Review
+	if err := json.Unmarshal(out.Bytes(), &rev2); err != nil || len(rev2.Items) == 0 {
+		t.Fatalf("expected seeded item, got err=%v rev=%+v", err, rev2)
+	}
+
+	out.Reset()
+	errs.Reset()
+	if code := Main([]string{"review", "ack", rev2.Items[0].ID, "--note", "checked"}, strings.NewReader(""), &out, &errs); code != 0 {
 		t.Fatalf("review ack exited %d: %s", code, errs.String())
 	}
 

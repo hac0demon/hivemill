@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -418,6 +419,9 @@ func gatherHaft(r *Runner, opts ReviewOpts, now time.Time) haftWorld {
 		return w
 	}
 	fi, statErr := os.Lstat(filepath.Join(dir, ".haft"))
+	if opts.HaftDir == "" && errors.Is(statErr, fs.ErrNotExist) {
+		return w
+	}
 	if fi != nil && fi.Mode()&os.ModeSymlink != 0 {
 		w.Configured = true
 		w.Unread = true
@@ -704,6 +708,7 @@ func (r *Runner) gatherCandidates(hw haftWorld) (candidates []reviewCandidate, l
 	}
 
 	unpricedByTask := map[string]bool{}
+	pricedByTask := map[string]bool{}
 	autoRevertOn := r.Store != nil && r.Store.Cfg("auto_revert") == "on"
 	autoRevertExplicitOff := false
 	standingByTask := map[string]int64{}
@@ -730,9 +735,18 @@ func (r *Runner) gatherCandidates(hw haftWorld) (candidates []reviewCandidate, l
 			for uRows.Next() {
 				var t string
 				var cnt, nullCnt int
-				if uRows.Scan(&t, &cnt, &nullCnt) == nil && t != "" && (cnt == 0 || nullCnt > 0) {
-					unpricedByTask[t] = true
+				if uRows.Scan(&t, &cnt, &nullCnt) == nil && t != "" {
+					if cnt > 0 && nullCnt == 0 {
+						pricedByTask[t] = true
+					} else if nullCnt > 0 {
+						unpricedByTask[t] = true
+					}
 				}
+			}
+		}
+		for t, run := range runsByTask {
+			if run.Round > 0 && !pricedByTask[t] {
+				unpricedByTask[t] = true
 			}
 		}
 		sRows, err := sq.db.Query(`SELECT id, tasks FROM hm_standing_approvals`)
@@ -882,7 +896,7 @@ func (r *Runner) gatherCandidates(hw haftWorld) (candidates []reviewCandidate, l
 			reason, _ := e.Data["reason"].(string)
 			run, hasRun := runsByTask[e.TaskID]
 			t3Auto := unattended || (hasRun && run.Unattended)
-			noRevert := !autoRevertOn && (!hasRun || run.RevertedBy == "")
+			noRevert := !autoRevertOn && (!hasRun || (run.RevertedBy == "" && run.PRURL == ""))
 			ev := []ReviewEvidence{{Ref: "events.jsonl:" + e.Event, Source: "events"}}
 			if sid, ok := standingByTask[e.TaskID]; ok {
 				ev = append(ev, ReviewEvidence{Ref: fmt.Sprintf("hm_standing_approvals:%d", sid), Source: "db"})
@@ -900,7 +914,7 @@ func (r *Runner) gatherCandidates(hw haftWorld) (candidates []reviewCandidate, l
 				At:                 at,
 				T3AutoMerge:        t3Auto,
 				IsBossMerge:        by == BossName,
-				NonRevertibleMerge: autoRevertExplicitOff || noRevert,
+				NonRevertibleMerge: autoRevertExplicitOff,
 				NoRevertPath:       noRevert,
 				UnpricedSpend:      unpricedByTask[e.TaskID],
 				AffectedTasks:      1,
@@ -939,126 +953,149 @@ func (r *Runner) gatherCandidates(hw haftWorld) (candidates []reviewCandidate, l
 	// SQLite queries (guarded against missing tables in minimal test DBs).
 	if sqErr == nil && sq != nil && sq.db != nil {
 		// events WHERE action='boss-decision'
+		type evRow struct {
+			id             int64
+			ts, eid, detail string
+		}
+		var evRows []evRow
 		if rows, err := sq.db.Query(`SELECT id, ts, entity_id, detail FROM events WHERE action='boss-decision' ORDER BY id DESC`); err == nil {
-			defer rows.Close()
 			for rows.Next() {
-				var id int64
-				var ts, eid, detail string
-				if rows.Scan(&id, &ts, &eid, &detail) != nil {
-					continue
+				var er evRow
+				if rows.Scan(&er.id, &er.ts, &er.eid, &er.detail) == nil {
+					evRows = append(evRows, er)
 				}
-				key := tsKey(ts) + "|" + eid + "|"
-				matched := false
-				for k, ci := range seenBossKey {
-					if strings.HasPrefix(k, key) {
-						candidates[ci].Evidence = append(candidates[ci].Evidence, ReviewEvidence{Ref: fmt.Sprintf("events:%d", id), Source: "db"})
-						if candidates[ci].Links == nil {
-							candidates[ci].Links = map[string]string{}
-						}
-						candidates[ci].Links["db"] = fmt.Sprintf("events:%d", id)
-						matched = true
-						break
-					}
-				}
-				if matched {
-					continue
-				}
-				at, _ := time.Parse(time.RFC3339, ts)
-				c := reviewCandidate{
-					ID:            fmt.Sprintf("event-%d", id),
-					Kind:          "boss-decision",
-					Subject:       eid,
-					Project:       taskProject(eid),
-					Summary:       oneLine(detail, 100),
-					Decision:      detail,
-					Reason:        detail,
-					Action:        "accept, or review in boss chat",
-					Reversible:    true,
-					At:            at,
-					AffectedTasks: boolInt(strings.HasPrefix(eid, "T-")),
-					Evidence:      []ReviewEvidence{{Ref: fmt.Sprintf("events:%d", id), Source: "db"}},
-					Links:         map[string]string{"db": fmt.Sprintf("events:%d", id)},
-				}
-				if strings.Contains(strings.ToLower(detail), "budget") {
-					c.IsBudgetOrMoneyCfg = true
-				}
-				candidates = append(candidates, c)
 			}
+			rows.Close()
+		}
+		for _, er := range evRows {
+			id, ts, eid, detail := er.id, er.ts, er.eid, er.detail
+			key := tsKey(ts) + "|" + eid + "|"
+			matched := false
+			for k, ci := range seenBossKey {
+				if strings.HasPrefix(k, key) {
+					candidates[ci].Evidence = append(candidates[ci].Evidence, ReviewEvidence{Ref: fmt.Sprintf("events:%d", id), Source: "db"})
+					if candidates[ci].Links == nil {
+						candidates[ci].Links = map[string]string{}
+					}
+					candidates[ci].Links["db"] = fmt.Sprintf("events:%d", id)
+					matched = true
+					break
+				}
+			}
+			if matched {
+				continue
+			}
+			at, _ := time.Parse(time.RFC3339, ts)
+			c := reviewCandidate{
+				ID:            fmt.Sprintf("event-%d", id),
+				Kind:          "boss-decision",
+				Subject:       eid,
+				Project:       taskProject(eid),
+				Summary:       oneLine(detail, 100),
+				Decision:      detail,
+				Reason:        detail,
+				Action:        "accept, or review in boss chat",
+				Reversible:    true,
+				At:            at,
+				AffectedTasks: boolInt(strings.HasPrefix(eid, "T-")),
+				Evidence:      []ReviewEvidence{{Ref: fmt.Sprintf("events:%d", id), Source: "db"}},
+				Links:         map[string]string{"db": fmt.Sprintf("events:%d", id)},
+			}
+			if strings.Contains(strings.ToLower(detail), "budget") {
+				c.IsBudgetOrMoneyCfg = true
+			}
+			candidates = append(candidates, c)
 		}
 
 		// hm_task_budget
+		type budgetRow struct {
+			task, words, by, rec string
+			usd                  float64
+		}
+		var budgetRows []budgetRow
 		if rows, err := sq.db.Query(`SELECT task, usd, owner_words, recorded_by, recorded FROM hm_task_budget WHERE recorded_by NOT IN ('owner', 'owner (via boss)')`); err == nil {
-			defer rows.Close()
 			for rows.Next() {
-				var task, words, by, rec string
-				var usd float64
-				if rows.Scan(&task, &usd, &words, &by, &rec) != nil || seenBudgetTask[task] {
-					continue
+				var br budgetRow
+				if rows.Scan(&br.task, &br.usd, &br.words, &br.by, &br.rec) == nil {
+					budgetRows = append(budgetRows, br)
 				}
-				at, _ := time.Parse(time.RFC3339, rec)
-				candidates = append(candidates, reviewCandidate{
-					ID:                 "budget-" + sanitizeID(task),
-					Kind:               "budget",
-					Subject:            task,
-					Project:            taskProject(task),
-					Summary:            fmt.Sprintf("%s set %s budget $%.2f", by, task, usd),
-					Decision:           fmt.Sprintf("%s set task budget for %s to $%.2f", by, task, usd),
-					Reason:             words,
-					Action:             fmt.Sprintf("accept, or `hivemill run stop %s`", task),
-					Reversible:         true,
-					At:                 at,
-					IsBudgetOrMoneyCfg: true,
-					USDDelta:           usd,
-					NeedsReason:        true,
-					UnpricedSpend:      unpricedByTask[task],
-					AffectedTasks:      1,
-					Evidence:           []ReviewEvidence{{Ref: "hm_task_budget:" + task, Source: "db"}},
-					Links:              map[string]string{"db": "hm_task_budget:" + task},
-				})
 			}
+			rows.Close()
+		}
+		for _, br := range budgetRows {
+			if seenBudgetTask[br.task] {
+				continue
+			}
+			at, _ := time.Parse(time.RFC3339, br.rec)
+			candidates = append(candidates, reviewCandidate{
+				ID:                 "budget-" + sanitizeID(br.task),
+				Kind:               "budget",
+				Subject:            br.task,
+				Project:            taskProject(br.task),
+				Summary:            fmt.Sprintf("%s set %s budget $%.2f", br.by, br.task, br.usd),
+				Decision:           fmt.Sprintf("%s set task budget for %s to $%.2f", br.by, br.task, br.usd),
+				Reason:             br.words,
+				Action:             fmt.Sprintf("accept, or `hivemill run stop %s`", br.task),
+				Reversible:         true,
+				At:                 at,
+				IsBudgetOrMoneyCfg: true,
+				USDDelta:           br.usd,
+				NeedsReason:        true,
+				UnpricedSpend:      unpricedByTask[br.task],
+				AffectedTasks:      1,
+				Evidence:           []ReviewEvidence{{Ref: "hm_task_budget:" + br.task, Source: "db"}},
+				Links:              map[string]string{"db": "hm_task_budget:" + br.task},
+			})
 		}
 
 		// verdicts (collapse duplicates per task_id + head_sha + verdict)
+		type verdictRow struct {
+			id                                         int64
+			task, verdict, head, summary, author, created string
+		}
+		var verdictRows []verdictRow
 		if rows, err := sq.db.Query(`SELECT id, task_id, verdict, head_sha, summary, author, created FROM verdicts WHERE author NOT IN ('owner', 'owner (via boss)', 'hivemill') ORDER BY id DESC`); err == nil {
-			defer rows.Close()
-			seenVerdict := map[string]bool{}
 			for rows.Next() {
-				var id int64
-				var task, verdict, head, summary, author, created string
-				if rows.Scan(&id, &task, &verdict, &head, &summary, &author, &created) != nil {
-					continue
+				var vr verdictRow
+				if rows.Scan(&vr.id, &vr.task, &vr.verdict, &vr.head, &vr.summary, &vr.author, &vr.created) == nil {
+					verdictRows = append(verdictRows, vr)
 				}
-				vkey := task + "|" + head + "|" + verdict
-				if seenVerdict[vkey] {
-					continue
-				}
-				seenVerdict[vkey] = true
-				at, _ := time.Parse(time.RFC3339, created)
-				run := runsByTask[task]
-				riskyOrT3 := run.Risky || strings.EqualFold(run.Tier, "T3")
-				isMerge := strings.EqualFold(verdict, "pass") || strings.EqualFold(verdict, "MERGE")
-				lowSum := strings.ToLower(summary)
-				invalid := strings.Contains(lowSum, "no valid verdict") || strings.Contains(lowSum, "invalid")
-				c := reviewCandidate{
-					ID:                  fmt.Sprintf("verdict-%d", id),
-					Kind:                "verdict",
-					Subject:             task,
-					Project:             or(run.Project, taskProject(task)),
-					Summary:             fmt.Sprintf("%s verdict %s on %s", author, verdict, task),
-					Decision:            fmt.Sprintf("%s answered %s for %s (%.7s)", author, verdict, task, head),
-					Reason:              oneLine(summary, 200),
-					Action:              fmt.Sprintf("accept, or inspect `hivemill task show %s`", task),
-					Reversible:          true,
-					At:                  at,
-					IsJudgeMerge:        isMerge,
-					RiskyOrT3:           riskyOrT3,
-					JudgeVerdictInvalid: invalid,
-					AffectedTasks:       1,
-					Evidence:            []ReviewEvidence{{Ref: fmt.Sprintf("verdicts:%d", id), Source: "db"}},
-					Links:               map[string]string{"db": fmt.Sprintf("verdicts:%d", id)},
-				}
-				candidates = append(candidates, c)
 			}
+			rows.Close()
+		}
+		seenVerdict := map[string]bool{}
+		for _, vr := range verdictRows {
+			id, task, verdict, head, summary, author, created := vr.id, vr.task, vr.verdict, vr.head, vr.summary, vr.author, vr.created
+			vkey := task + "|" + head + "|" + verdict
+			if seenVerdict[vkey] {
+				continue
+			}
+			seenVerdict[vkey] = true
+			at, _ := time.Parse(time.RFC3339, created)
+			run := runsByTask[task]
+			riskyOrT3 := run.Risky || strings.EqualFold(run.Tier, "T3")
+			isMerge := strings.EqualFold(verdict, "pass") || strings.EqualFold(verdict, "MERGE")
+			lowSum := strings.ToLower(summary)
+			invalid := strings.Contains(lowSum, "no valid verdict") || strings.Contains(lowSum, "invalid")
+			c := reviewCandidate{
+				ID:                  fmt.Sprintf("verdict-%d", id),
+				Kind:                "verdict",
+				Subject:             task,
+				Project:             or(run.Project, taskProject(task)),
+				Summary:             fmt.Sprintf("%s verdict %s on %s", author, verdict, task),
+				Decision:            fmt.Sprintf("%s answered %s for %s (%.7s)", author, verdict, task, head),
+				Reason:              oneLine(summary, 200),
+				Action:              fmt.Sprintf("accept, or inspect `hivemill task show %s`", task),
+				Reversible:          true,
+				At:                  at,
+				IsJudgeMerge:        isMerge,
+				RiskyOrT3:           riskyOrT3,
+				JudgeVerdictInvalid: invalid,
+				AffectedTasks:       1,
+				Evidence:            []ReviewEvidence{{Ref: fmt.Sprintf("verdicts:%d", id), Source: "db"}},
+				Links:               map[string]string{"db": fmt.Sprintf("verdicts:%d", id)},
+			}
+			candidates = append(candidates, c)
 		}
 
 		// hm_asks (open owner-targeted asks with model-proposed action)
@@ -1133,19 +1170,22 @@ func classifyBossCommand(c *reviewCandidate, cmd string, data map[string]any, au
 		}
 	case cmd == "task budget" || cmd == "config task_budget_usd":
 		c.IsBudgetOrMoneyCfg = true
-		oldV, _ := data["old"].(float64)
-		newV, _ := data["new"].(float64)
+		oldV := floatData(data, "old")
+		newV := floatData(data, "new")
 		if newV == 0 {
-			newV, _ = data["usd"].(float64)
+			newV = floatData(data, "usd")
 		}
 		c.USDDelta = math.Max(0, newV-oldV)
-		if c.Subject != "" {
+		if cmd == "config task_budget_usd" {
 			c.Action = fmt.Sprintf("accept, or `hivemill config task_budget_usd %.0f --owner-words '...'`", oldV)
+		} else if c.Subject != "" {
+			c.Action = fmt.Sprintf("accept, or `hivemill run stop %s`", c.Subject)
 		}
 	case cmd == "merge":
 		c.IsBossMerge = true
-		c.NoRevertPath = !autoRevertOn
-		c.NonRevertibleMerge = autoRevertExplicitOff || !autoRevertOn
+		pr, _ := data["pr"].(string)
+		c.NoRevertPath = !autoRevertOn && pr == ""
+		c.NonRevertibleMerge = autoRevertExplicitOff
 		c.Reversible = autoRevertOn
 	case cmd == "task update --reserve" || cmd == "task update --unreserve" || cmd == "task update --acceptance" || cmd == "project checks" || cmd == "gate retry" || cmd == "task retry":
 		// T4 routine
@@ -1155,6 +1195,19 @@ func classifyBossCommand(c *reviewCandidate, cmd string, data map[string]any, au
 func strData(m map[string]any, k string) string {
 	s, _ := m[k].(string)
 	return s
+}
+
+func floatData(m map[string]any, k string) float64 {
+	switch v := m[k].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		return f
+	}
+	return 0
 }
 
 func tsKey(ts string) string {
@@ -1197,6 +1250,7 @@ func tierRank(tier string) int {
 
 // scoreItem deterministically assigns a tier (T0..T4), integer score (0-100), and explainable scoring terms.
 func scoreItem(c reviewCandidate, hf haftDecisionFacts, now, lastOwnerSaid time.Time) (tier, tierName string, score int, why []ReviewWhy) {
+	why = []ReviewWhy{}
 	switch {
 	case c.OwnerBoundary || (c.Kind == "haft" && (hf.OperatorRequired || hf.MissingExplicitSubject)):
 		tier, tierName = "T0", "owner-boundary"
@@ -1350,6 +1404,9 @@ func (r *Runner) Review(opts ReviewOpts) (Review, error) {
 
 		tier, tierName, score, why := scoreItem(c, hf, now, lastOwnerSaid)
 		ev := slices.Clone(c.Evidence)
+		if ev == nil {
+			ev = []ReviewEvidence{}
+		}
 		if c.Kind != "haft" && hf.DecisionID != "" {
 			ev = append(ev, ReviewEvidence{Ref: hf.DecisionID, Source: "haft", Detail: hf.Status})
 			ev = append(ev, hf.EvidenceDetails...)
