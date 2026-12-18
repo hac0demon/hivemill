@@ -63,6 +63,12 @@ func TestGitHubForgeKeepsTodayArgv(t *testing.T) {
 			return 0, "https://github.com/o/r/pull/2\n", ""
 		case len(args) >= 2 && args[0] == "pr" && args[1] == "list":
 			return 0, "https://github.com/o/r/pull/1\n", ""
+		case len(args) >= 2 && args[0] == "run" && args[1] == "list":
+			return 0, "[{\"status\":\"completed\",\"conclusion\":\"success\",\"headSha\":\"h1\"}]", ""
+		case len(args) >= 2 && args[0] == "run" && args[1] == "rerun":
+			return 0, "", ""
+		case len(args) >= 2 && args[0] == "run" && args[1] == "view":
+			return 0, "log line\n", ""
 		}
 		return 0, "", ""
 	}}
@@ -100,6 +106,22 @@ func TestGitHubForgeKeepsTodayArgv(t *testing.T) {
 	if err := f.PREdit("https://github.com/o/r/pull/1", "", "body"); err != nil ||
 		!strings.Contains(strings.Join(calls, ";"), "pr edit https://github.com/o/r/pull/1 --body-file -") {
 		t.Fatalf("an edit without a title: %v (%v)", calls, err)
+	}
+	// the CI calls keep today's gh argv
+	runs, err := f.CIRuns("o/r", "main")
+	if err != nil || len(runs) != 1 || runs[0].HeadSHA != "h1" || runs[0].Conclusion != "success" {
+		t.Fatalf("CIRuns: %+v (%v)", runs, err)
+	}
+	if !strings.Contains(strings.Join(calls, ";"), "run list -R o/r --workflow tests.yml --branch main --event push --limit 10 --json status,conclusion,headSha") {
+		t.Fatalf("CIRuns argv changed: %v", calls)
+	}
+	if err := f.Rerun("o/r", "42", true); err != nil ||
+		!strings.Contains(strings.Join(calls, ";"), "run rerun 42 --failed -R o/r") {
+		t.Fatalf("Rerun argv changed: %v (%v)", calls, err)
+	}
+	if out, err := f.LogFailed("o/r", "42", "22"); err != nil || out != "log line\n" ||
+		!strings.Contains(strings.Join(calls, ";"), "run view --job 22 --log-failed --repo o/r") {
+		t.Fatalf("LogFailed argv changed: %q (%v)", out, err)
 	}
 	if err := f.PRMerge("https://github.com/o/r/pull/1", "h1", "octopus"); err == nil {
 		t.Fatal("an unknown merge method was accepted")

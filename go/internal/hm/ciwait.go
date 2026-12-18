@@ -214,13 +214,9 @@ func (r *Runner) failedLog(run *Run, c map[string]any, budget int) string {
 	if m == nil {
 		return "(no GitHub Actions log; see " + link + ")"
 	}
-	args := []string{"run", "view", m[1]}
-	if m[2] != "" {
-		args = []string{"run", "view", "--job", m[2]}
-	}
-	rc, out, errs := r.Tools.GH("", append(args, "--log-failed", "--repo", run.Repo)...)
-	if rc != 0 {
-		return fmt.Sprintf("(log not read: gh run view exit %d: %s; see %s)", rc, firstLine(errs), link)
+	out, lerr := r.forge(run.Project).LogFailed(run.Repo, m[1], m[2])
+	if lerr != nil {
+		return fmt.Sprintf("(log not read: %s; see %s)", firstLine(lerr.Error()), link)
 	}
 	if strings.TrimSpace(out) == "" {
 		return "(the failed log is empty; see " + link + ")"

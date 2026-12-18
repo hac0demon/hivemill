@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ func CheckForgeRow(f ForgeRow) error {
 
 // ForgeFor is a project's forge row, with the GitHub defaults filled in.
 func (r *Runner) ForgeFor(project string) ForgeRow {
+	if r.Store == nil { // a bare runner (a by-hand command's tests): GitHub
+		return ForgeDefaults
+	}
 	f, ok, err := r.Store.ForgeRow(project)
 	if err != nil || !ok {
 		return ForgeDefaults
@@ -105,6 +109,27 @@ type Forge interface {
 	PRClose(url, comment string) error
 	PRFind(repo, head string) (string, error) // the open PR of the repo's own head branch ("" = none)
 	Label(url, name string) error
+	CIRuns(repo, branch string) ([]CIRun, error) // the branch's workflow runs, newest first (the Actions list)
+	Rerun(repo, runID string, failedOnly bool) error
+	LogFailed(repo, runID, jobID string) (string, error)
+}
+
+// CIRun is one workflow run of a branch: its id, status, conclusion and head sha (GitHub's --json names).
+type CIRun struct {
+	ID, Status, Conclusion, HeadSHA, Name, URL string
+}
+
+// forgeForRepo is the forge of the project whose gh repo is slug (GitHub when no project carries it): the CI calls of a
+// by-hand merge name only the repo.
+func (r *Runner) forgeForRepo(slug string) Forge {
+	if s, ok := r.Store.(*SQLite); ok {
+		var id string
+		// one column read: a project row without the runner's other columns still resolves its forge
+		if err := s.db.QueryRow("SELECT id FROM projects WHERE lower(gh_repo)=lower(?)", slug).Scan(&id); err == nil && id != "" {
+			return r.forge(id)
+		}
+	}
+	return r.forge("")
 }
 
 // forge is a project's client: gitea and forgejo speak REST, everything else (github, absent row) keeps today's gh.
@@ -227,6 +252,53 @@ func (g ghForge) PRClose(url, comment string) error {
 		return fmt.Errorf("gh pr close %s: %s", url, firstLine(errs))
 	}
 	return nil
+}
+
+// CIRuns is today's `gh run list` argv: the workflow's push runs of the branch, newest first.
+func (g ghForge) CIRuns(repo, branch string) ([]CIRun, error) {
+	rc, out, errs := g.t.GH("", "run", "list", "-R", repo, "--workflow", "tests.yml", "--branch", branch, "--event", "push",
+		"--limit", "10", "--json", "status,conclusion,headSha")
+	if rc != 0 {
+		return nil, fmt.Errorf("gh run list %s: exit %d: %s", repo, rc, firstLine(errs))
+	}
+	var runs []struct{ Status, Conclusion, HeadSha string }
+	if err := json.Unmarshal([]byte(out), &runs); err != nil {
+		return nil, fmt.Errorf("gh run list %s: %w", repo, err)
+	}
+	rows := make([]CIRun, 0, len(runs))
+	for _, x := range runs {
+		rows = append(rows, CIRun{Status: x.Status, Conclusion: x.Conclusion, HeadSHA: x.HeadSha})
+	}
+	return rows, nil
+}
+
+// Rerun is today's `gh run rerun` argv: the whole run, or only its failed jobs.
+func (g ghForge) Rerun(repo, runID string, failedOnly bool) error {
+	args := []string{"run", "rerun", runID}
+	if failedOnly {
+		args = append(args, "--failed")
+	}
+	args = append(args, "-R", repo)
+	rc, _, errs := g.t.GH("", args...)
+	if rc != 0 {
+		return fmt.Errorf("gh run rerun %s: exit %d: %s", runID, rc, firstLine(errs))
+	}
+	return nil
+}
+
+// LogFailed is today's `gh run view --log-failed`: the run's failed log, or the job's when a job is named.
+func (g ghForge) LogFailed(repo, runID, jobID string) (string, error) {
+	args := []string{"run", "view"}
+	if jobID != "" {
+		args = append(args, "--job", jobID)
+	} else {
+		args = append(args, runID)
+	}
+	rc, out, errs := g.t.GH("", append(args, "--log-failed", "--repo", repo)...)
+	if rc != 0 {
+		return "", fmt.Errorf("gh run view exit %d: %s", rc, firstLine(errs))
+	}
+	return out, nil
 }
 
 func (g ghForge) Label(url, name string) error {
@@ -541,6 +613,95 @@ func (f *restForge) setState(url, state string) error {
 	payload, _ := json.Marshal(map[string]any{"state": state})
 	_, err = f.call("PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", owner, repo, idx), string(payload))
 	return err
+}
+
+// CIRuns lists the branch's workflow runs (the Actions API); the caller filters the workflow and the head sha itself.
+func (f *restForge) CIRuns(repo, branch string) ([]CIRun, error) {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return nil, err
+	}
+	b, err := f.call("GET", fmt.Sprintf("/repos/%s/%s/actions/runs?branch=%s&limit=10", owner, name, url.QueryEscape(branch)), "")
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		WorkflowRuns []struct {
+			ID         int    `json:"id"`
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			HeadSHA    string `json:"head_sha"`
+			HTMLURL    string `json:"html_url"`
+		} `json:"workflow_runs"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, fmt.Errorf("forge: the runs of %s: %w", repo, err)
+	}
+	rows := make([]CIRun, 0, len(doc.WorkflowRuns))
+	for _, r := range doc.WorkflowRuns {
+		rows = append(rows, CIRun{ID: strconv.Itoa(r.ID), Status: r.Status, Conclusion: r.Conclusion, HeadSHA: r.HeadSHA,
+			Name: r.Name, URL: r.HTMLURL})
+	}
+	return rows, nil
+}
+
+// Rerun re-runs a workflow run. This forge has no failed-only flag: the whole run re-runs (a superset of the failed
+// jobs, so the caller's intent holds), and the body carries the hint for a forge that does support it.
+func (f *restForge) Rerun(repo, runID string, failedOnly bool) error {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return err
+	}
+	body := "{}"
+	if failedOnly {
+		body = "{\"failed_only\":true}"
+	}
+	_, err = f.call("POST", fmt.Sprintf("/repos/%s/%s/actions/runs/%s/rerun", owner, name, runID), body)
+	return err
+}
+
+// LogFailed reads the failed log of a job (the caller's job id), or finds the run's failed job first: the run's jobs,
+// then the job's log text.
+func (f *restForge) LogFailed(repo, runID, jobID string) (string, error) {
+	owner, name, err := splitRepo(repo)
+	if err != nil {
+		return "", err
+	}
+	job := jobID
+	if job == "" {
+		b, err := f.call("GET", fmt.Sprintf("/repos/%s/%s/actions/runs/%s/jobs", owner, name, runID), "")
+		if err != nil {
+			return "", err
+		}
+		var doc struct {
+			Jobs []struct {
+				ID         int    `json:"id"`
+				Name       string `json:"name"`
+				Conclusion string `json:"conclusion"`
+			} `json:"jobs"`
+		}
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return "", fmt.Errorf("forge: the jobs of run %s: %w", runID, err)
+		}
+		for _, j := range doc.Jobs {
+			if strings.EqualFold(j.Conclusion, "failure") {
+				job = strconv.Itoa(j.ID)
+				break
+			}
+		}
+		if job == "" && len(doc.Jobs) > 0 {
+			job = strconv.Itoa(doc.Jobs[0].ID)
+		}
+		if job == "" {
+			return "", fmt.Errorf("forge: run %s has no jobs", runID)
+		}
+	}
+	b, err := f.call("GET", fmt.Sprintf("/repos/%s/%s/actions/jobs/%s/logs", owner, name, job), "")
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
 }
 
 func (f *restForge) Label(url, name string) error {

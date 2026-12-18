@@ -369,8 +369,8 @@ func (r *Runner) rerunPending(run *Run) {
 			left = append(left, id)
 			continue
 		}
-		if rc, _, errs := r.Tools.GH("", "run", "rerun", id, "-R", run.Repo); rc != 0 {
-			r.printf("%s: gh run rerun %s: %s\n", run.Task, id, firstLine(errs))
+		if merr := r.forge(run.Project).Rerun(run.Repo, id, false); merr != nil {
+			r.printf("%s: run rerun %s: %s\n", run.Task, id, firstLine(merr.Error()))
 			if rr.Tries == nil {
 				rr.Tries = map[string]int{}
 			}
@@ -414,8 +414,8 @@ func (r *Runner) flakyRerun(run *Run, head string, failed []map[string]any) bool
 	}
 	var done []string
 	for _, id := range ids {
-		if rc, _, errs := r.Tools.GH("", "run", "rerun", id, "--failed", "-R", run.Repo); rc != 0 {
-			r.printf("%s: gh run rerun %s: %s\n", run.Task, id, firstLine(errs))
+		if merr := r.forge(run.Project).Rerun(run.Repo, id, true); merr != nil {
+			r.printf("%s: run rerun %s: %s\n", run.Task, id, firstLine(merr.Error()))
 			continue
 		}
 		done = append(done, id)

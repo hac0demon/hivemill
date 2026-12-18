@@ -1,7 +1,6 @@
 package hm
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -274,12 +273,12 @@ func (r *Runner) tierOf(project, wt, base, head string) string {
 // workflow in the repo) or unknown (gh failed).
 func (r *Runner) mainRun(slug, wt, base string) string {
 	_, head, _ := r.Tools.Git(wt, "rev-parse", "origin/"+base)
+	head = strings.TrimSpace(head) // git prints a newline; the runs' head sha has none
 	if r.poll != nil {
 		b := r.poll.bases[baseKey(slug, base)]
 		if b == nil {
 			return "unknown"
 		}
-		head = strings.TrimSpace(head)
 		state := b.mainState(head)
 		// "pending" with no run for the head, or only a cancelled one: a disabled tests.yml will never add another
 		if s := b.pushState(head); state == "pending" && (s == "" || s == "cancelled") && r.poll.testsOff(r.Tools, slug) {
@@ -287,29 +286,23 @@ func (r *Runner) mainRun(slug, wt, base string) string {
 		}
 		return state
 	}
-	rc, out, errs := r.Tools.GH("", "run", "list", "-R", slug, "--workflow", "tests.yml", "--branch", base, "--event", "push",
-		"--limit", "10", "--json", "status,conclusion,headSha")
-	if rc != 0 {
-		if strings.Contains(strings.ToLower(errs), "not found") {
+	runs, err := r.forgeForRepo(slug).CIRuns(slug, base)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
 			return "none"
 		}
 		return "unknown"
 	}
-	var runs []struct{ Status, Conclusion, HeadSha string }
-	if json.Unmarshal([]byte(out), &runs) != nil {
-		return "unknown"
-	}
 	for _, x := range runs {
-		if x.HeadSha != head {
+		if x.HeadSHA != head {
 			continue
 		}
-		if x.Status != "completed" {
+		switch {
+		case !strings.EqualFold(x.Status, "completed"):
 			return "pending"
-		}
-		if x.Conclusion == "success" {
+		case strings.EqualFold(x.Conclusion, "success"):
 			return "green"
-		}
-		if x.Conclusion == "cancelled" || x.Conclusion == "skipped" {
+		case strings.EqualFold(x.Conclusion, "cancelled") || strings.EqualFold(x.Conclusion, "skipped"):
 			continue
 		}
 		return "red"
@@ -1796,8 +1789,12 @@ func (r *Runner) rerunCancelled(run *Run, checks []map[string]any) {
 			}
 		}
 		_ = r.Store.SetMeta(key, time.Now().UTC().Format(time.RFC3339))
-		rc, _, errs := r.Tools.GH("", "run", "rerun", id, "--failed", "-R", run.Repo)
-		_ = r.Log.Emit("ci.rerun", run, Event{Data: map[string]any{"run_id": id, "rc": rc, "err": firstLine(errs)}})
+		merr := r.forge(run.Project).Rerun(run.Repo, id, true)
+		rc, err := 0, ""
+		if merr != nil {
+			rc, err = 1, firstLine(merr.Error())
+		}
+		_ = r.Log.Emit("ci.rerun", run, Event{Data: map[string]any{"run_id": id, "rc": rc, "err": err}})
 	}
 }
 
