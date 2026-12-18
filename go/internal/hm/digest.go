@@ -28,6 +28,7 @@ type Digest struct {
 	GHHours    int                `json:"gh_hours"`       // hours with at least one call
 	Unasked    []DigestUnasked    `json:"unasked"`        // changes no criterion asked for, merged that day
 	Boss       []BossDecision     `json:"boss_decisions"` // the boss's own gate retries and budget raises that day
+	Review     []ReviewItem       `json:"decisions_to_review"`
 	Notes      []MergeNote        `json:"merge_notes"`    // what merged that day with a note instead of a hold (merge_note.go)
 }
 
@@ -194,6 +195,9 @@ func (r *Runner) BuildDigest(day time.Time) (*Digest, error) {
 	if err != nil {
 		return nil, err
 	}
+	if rev, rerr := r.Review(ReviewOpts{From: from, To: to, Now: to}); rerr == nil {
+		d.Review = rev.Items
+	}
 	return d, nil
 }
 
@@ -238,6 +242,13 @@ func (d *Digest) Markdown(now time.Time) string {
 	}
 	for _, n := range d.Notes {
 		fmt.Fprintf(&b, "- %s\n", n.Line())
+	}
+	fmt.Fprintf(&b, "\n## Decisions to review (%d)\n", len(d.Review))
+	if len(d.Review) == 0 {
+		b.WriteString("none\n")
+	}
+	for _, x := range d.Review {
+		fmt.Fprintf(&b, "- %s\n", x.Line())
 	}
 	fmt.Fprintf(&b, "\n## Boss decisions (%d)\n", len(d.Boss))
 	if len(d.Boss) == 0 {

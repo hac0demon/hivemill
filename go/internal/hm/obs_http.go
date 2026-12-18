@@ -306,6 +306,7 @@ type obsPage struct {
 	GoalPg     *GoalPage      // /goal?g= (obs_goals.go)
 	QualityPg  *QualityPage   // /quality (obs_quality.go)
 	ChangesPg  *ChangelogPage // /changelog (obs_changelog.go)
+	ReviewPg   *ObsReviewPage // /review (obs_review.go)
 	Panel      *boardPanel    // the task opened beside the board (/board?t=<key>)
 	HubPg      *HubPage
 	HubOnly    bool   // a hub with no factory behind it: no factory pages to link
@@ -570,8 +571,8 @@ func eventSummary(e Event) string {
 func obsRoutes() []string {
 	out := []string{
 		"/", "/now", "/all", "/board", "/tasks", "/task", "/goals", "/goal", "/project", "/session", "/spend", "/flow",
-		"/quality", "/changelog", "/limits", "/machines",
-		"/api/portfolio", "/api/obs/now", "/api/obs/spend", "/api/obs/flow", "/api/obs/quality", "/api/obs/changelog",
+		"/quality", "/changelog", "/review", "/limits", "/machines",
+		"/api/portfolio", "/api/obs/now", "/api/obs/spend", "/api/obs/flow", "/api/obs/quality", "/api/obs/changelog", "/api/obs/review",
 		"/api/obs/machines", "/api/obs/task", "/api/obs/v1/summary", "/api/obs/v1/limits", "/api/obs/v1/board",
 		"/api/obs/v1/task", "/api/obs/v1/factories",
 		"/settings", "/settings/", "/settings/login", "/settings/limits", "/settings/projects", "/settings/agents",
@@ -876,6 +877,11 @@ func (s *obsServer) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 	case "/quality", "/changelog", "/api/obs/quality", "/api/obs/changelog":
 		if v := s.insightsPage(p, o, req.URL.Path); v != nil {
+			jsonOut(v)
+			return
+		}
+	case "/review", "/api/obs/review":
+		if v := s.reviewPage(req, p); v != nil {
 			jsonOut(v)
 			return
 		}

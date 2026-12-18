@@ -22,7 +22,7 @@ func (p *obsPage) NavGroup() string {
 		return "Work"
 	}
 	switch p.Section {
-	case "spend", "flow", "quality", "changelog":
+	case "spend", "flow", "quality", "changelog", "review":
 		return "Insights"
 	case "settings", "limits":
 		return "Settings"
@@ -65,7 +65,7 @@ func (p *obsPage) SectionNav() []obsNavItem {
 	case "Work":
 		names = [][2]string{{"tasks", "Tasks"}, {"board", "Board"}, {"goals", "Goals"}, {"machines", "Machines"}}
 	case "Insights":
-		names = [][2]string{{"flow", "Flow"}, {"quality", "Quality"}, {"spend", "Spend & tokens"}, {"changelog", "Changelog"}}
+		names = [][2]string{{"flow", "Flow"}, {"quality", "Quality"}, {"spend", "Spend & tokens"}, {"changelog", "Changelog"}, {"review", "Review"}}
 	}
 	var items []obsNavItem
 	for _, n := range names {
@@ -154,7 +154,7 @@ func (p *obsPage) scopePath() string {
 		return "/settings/limits"
 	}
 	switch p.path {
-	case "/board", "/tasks", "/goals", "/machines", "/flow", "/quality", "/spend", "/changelog", "/limits":
+	case "/board", "/tasks", "/goals", "/machines", "/flow", "/quality", "/spend", "/changelog", "/review", "/limits":
 		return p.path
 	case "/task", "/session", "/project":
 		return "/tasks"

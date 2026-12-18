@@ -584,6 +584,9 @@ func (r *Runner) Brief(now time.Time) []string {
 			out = append(out, x.Line())
 		}
 	}
+	if rev, err := r.Review(ReviewOpts{From: now.Add(-24 * time.Hour), Limit: 1, Now: now}); err == nil && len(rev.Items) > 0 {
+		out = append(out, "review: "+rev.Items[0].Line())
+	}
 	// Merge notes (a merge that went ahead with something to read, not a hold) follow: they only inform.
 	if notes, err := r.MergeNotes(now.Add(-24 * time.Hour)); err == nil {
 		for _, n := range notes {
