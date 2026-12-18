@@ -163,13 +163,22 @@ func sqliteOf(r *hm.Runner, stderr io.Writer) *hm.SQLite {
 	return s
 }
 
+// orNote renders a forge note after the row, or nothing.
+func orNote(s string) string {
+	if s == "" {
+		return ""
+	}
+	return " (" + s + ")"
+}
+
 // cmdProject is `hivemill project add ID --repo OWNER/NAME --path DIR [--gate CMD]... [--base BRANCH] | project list |
 // project gate ID --gate CMD... [--no-check] | project checks ID --check CMD... | project profile ID ...`. The gate command is what the gate's tests check runs in the task clone (and what a test:
 // proof can name); the profile holds the project's own tier settings.
 func cmdProject(r *hm.Runner, args []string, stdout, stderr io.Writer) int {
 	usage := "usage: hivemill project add ID --repo OWNER/NAME --path DIR [--gate CMD]... [--base BRANCH] [--name NAME] | project list | " +
 		"project gate ID --gate CMD [--gate CMD]... [--no-check] | project checks ID --check CMD [--check CMD]... | project checks ID --clear | " +
-		"project review ID --cmd CMD | project review ID --clear | " +
+		"project review ID --cmd CMD | project review ID --clear | project forge ID [--forge github|gitea|forgejo] [--api-base URL] " +
+		"[--web-base URL] [--token-env VAR] [--pr-path TEMPLATE] [--notes TEXT] | project forge ID --show | project forge ID --clear | " +
 		"project profile ID [--sensitive GLOB]... [--tier-rules FILE] [--release-cmd CMD] [--clear]"
 	s := sqliteOf(r, stderr)
 	if s == nil {
@@ -260,6 +269,57 @@ func cmdProject(r *hm.Runner, args []string, stdout, stderr io.Writer) int {
 		} else {
 			fmt.Fprintf(stdout, "project %s: review %q\n", args[1], *cmd)
 		}
+		return 0
+	case len(args) >= 2 && args[0] == "forge":
+		fs := newFlags("project forge", stderr)
+		forge := fs.String("forge", "", "github | gitea | forgejo")
+		apiBase := fs.String("api-base", "", "github: https://api.github.com; gitea/forgejo: https://HOST/api/v1")
+		webBase := fs.String("web-base", "", "github: https://github.com; gitea/forgejo: https://HOST")
+		tokenEnv := fs.String("token-env", "", "the env var holding the token (GH_TOKEN, GITEA_TOKEN, FORGEJO_TOKEN)")
+		prPath := fs.String("pr-path", "", "github: /OWNER/REPO/pull/{index}; gitea/forgejo: /OWNER/REPO/pulls/{index}")
+		notes := fs.String("notes", "", "a note for the owner")
+		show := fs.Bool("show", false, "print the project's forge row")
+		clear := fs.Bool("clear", false, "remove the row (the project falls back to GitHub)")
+		if fs.Parse(args[2:]) != nil || fs.NArg() > 0 || (*show && *clear) {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		switch {
+		case *show:
+			f := r.ForgeFor(args[1])
+			fmt.Fprintf(stdout, "project %s: forge %s api %s web %s token %s pr %s%s\n", args[1], f.Forge, f.APIBase, f.WebBase, f.TokenEnv, f.PRPath, orNote(f.Notes))
+			return 0
+		case *clear:
+			removed, err := s.RemoveForgeRow(args[1])
+			if err != nil {
+				return fail(stderr, err)
+			}
+			if !removed {
+				fmt.Fprintf(stdout, "project %s: no forge row (GitHub default)\n", args[1])
+			} else {
+				fmt.Fprintf(stdout, "project %s: forge row removed (GitHub default)\n", args[1])
+			}
+			return 0
+		}
+		f := hm.ForgeRow{Project: args[1], Forge: *forge, APIBase: *apiBase, WebBase: *webBase, TokenEnv: *tokenEnv, PRPath: *prPath, Notes: *notes}
+		if f.Forge == "" {
+			fmt.Fprintln(stderr, usage)
+			return 2
+		}
+		if f.Forge != hm.ForgeGitHub {
+			if f.APIBase == "" || f.WebBase == "" {
+				fmt.Fprintf(stderr, "hivemill: a %s forge needs --api-base and --web-base (the host's REST and web bases)\n", f.Forge)
+				return 2
+			}
+			if f.TokenEnv == "" {
+				f.TokenEnv = map[string]string{hm.ForgeGitea: "GITEA_TOKEN", hm.ForgeForgejo: "FORGEJO_TOKEN"}[f.Forge]
+			}
+		}
+		if err := s.PutForgeRow(f); err != nil {
+			return fail(stderr, err)
+		}
+		got := r.ForgeFor(args[1])
+		fmt.Fprintf(stdout, "project %s: forge %s api %s web %s token %s\n", args[1], got.Forge, got.APIBase, got.WebBase, got.TokenEnv)
 		return 0
 	case len(args) >= 2 && args[0] == "add":
 	default:

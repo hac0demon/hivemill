@@ -1454,17 +1454,18 @@ func (r *Runner) mergeNow(run *Run, sha string, t3 bool) {
 		defer l.Close()
 	}
 	run.Unattended = t3 // kept when only a later pass confirms the merge
-	rc, _, errs := r.Tools.GH("", "pr", "merge", run.PRURL, "--squash", "--delete-branch", "--match-head-commit", sha)
-	pr, err := PRView(r.Tools, run.PRURL)
+	fg := r.forge(run.Project)
+	merr := fg.PRMerge(run.PRURL, sha, "squash")
+	pr, err := fg.PRView(run.PRURL)
 	switch {
-	case err == nil && pr.State == "MERGED": // gh can also fail after the merge, on the branch delete
+	case err == nil && pr.State == "MERGED": // the forge can also fail after the merge, on the branch delete
 		r.finish(run, pr)
-	case rc != 0:
+	case merr != nil:
 		if err == nil {
 			run.Unattended = false // not merged: a later merge by hand is not the runner's
 			run.Car, run.Rode = nil, false
 		}
-		run.MergeHold = "gh pr merge failed: " + firstLine(errs)
+		run.MergeHold = "merge failed: " + firstLine(merr.Error())
 	default:
 		run.MergeHold = "merge not confirmed yet"
 	}
@@ -1678,12 +1679,10 @@ func (r *Runner) openRevert(x *Run, st map[string]any) (string, error) {
 		"`hivemill` (auto_revert=on).\n\n## Changes\n- `git revert %.12s`\n\n## Test evidence\n`git revert --no-edit` -> exit 0; CI on this "+
 		"PR decides.\n\n## Risk / rollback\nRe-land the original PR after a fix.\n\n<details><summary>Acceptance walk</summary>\n\n"+
 		"## Acceptance walk\n1. main green again - manual\n</details>\n", x.Task, x.PRURL, st["run"], id, x.MergeSHA)
-	rc, out, errs := r.Tools.GH(body, "pr", "create", "-R", x.Repo, "--head", branch, "--base", x.Base, "--title",
-		truncate(id+": "+title, 72), "--body-file", "-")
-	if rc != 0 {
-		return "", fmt.Errorf("gh pr create: %s", firstLine(errs))
+	url, cerr := r.forge(x.Project).PRCreate(x.Repo, branch, x.Base, truncate(id+": "+title, 72), body)
+	if cerr != nil {
+		return "", cerr
 	}
-	url := strings.TrimSpace(out[strings.LastIndex(strings.TrimSpace(out), "\n")+1:])
 	_, head, _ := r.Tools.Git(wt, "rev-parse", "HEAD")
 	_ = r.Store.TaskPR(id, url, "")
 	_ = r.Store.TaskStatus(id, "in_review", "")

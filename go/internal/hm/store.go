@@ -163,6 +163,10 @@ type Store interface {
 	Models(project string) ([]ModelRow, error)
 	PutModelRow(m ModelRow) error
 	RemoveModelRow(project, name string) (bool, error)
+	ForgeRow(project string) (*ForgeRow, bool, error)
+	ForgeRows() ([]ForgeRow, error)
+	PutForgeRow(f ForgeRow) error
+	RemoveForgeRow(project string) (bool, error)
 	ProjectIDs() ([]string, error)
 	RedMain(slug string) (map[string]any, bool)
 	SetRedMain(slug string, st map[string]any) error
@@ -211,6 +215,9 @@ CREATE TABLE IF NOT EXISTS hm_boss_work (id INTEGER PRIMARY KEY AUTOINCREMENT, r
 CREATE UNIQUE INDEX IF NOT EXISTS hm_boss_work_open ON hm_boss_work(ref) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS hm_boss_gate_retry (task TEXT NOT NULL, head TEXT NOT NULL, reason TEXT NOT NULL,
   recorded TEXT NOT NULL, PRIMARY KEY(task,head));
+CREATE TABLE IF NOT EXISTS hm_forges (project TEXT PRIMARY KEY, forge TEXT NOT NULL DEFAULT 'github',
+  api_base TEXT NOT NULL DEFAULT '', web_base TEXT NOT NULL DEFAULT '', token_env TEXT NOT NULL DEFAULT 'GH_TOKEN',
+  pr_path TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS hm_models (project TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, runtime TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'endpoint', model_id TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '',
   api_key_env TEXT NOT NULL DEFAULT '', effort TEXT NOT NULL DEFAULT '', roles TEXT NOT NULL DEFAULT '',
@@ -957,6 +964,63 @@ func (s *SQLite) PutModelRow(m ModelRow) error {
 // RemoveModelRow deletes a registry row; false means there was none.
 func (s *SQLite) RemoveModelRow(project, name string) (bool, error) {
 	res, err := s.db.Exec("DELETE FROM hm_models WHERE project=? AND name=?", project, name)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ForgeRow is one hm_forges row; absent means GitHub (ForgeDefaults).
+func (s *SQLite) ForgeRow(project string) (*ForgeRow, bool, error) {
+	var f ForgeRow
+	err := s.db.QueryRow("SELECT project,forge,api_base,web_base,token_env,pr_path,notes FROM hm_forges WHERE project=?",
+		project).Scan(&f.Project, &f.Forge, &f.APIBase, &f.WebBase, &f.TokenEnv, &f.PRPath, &f.Notes)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return &f, true, nil
+}
+
+// ForgeRows lists every hm_forges row.
+func (s *SQLite) ForgeRows() ([]ForgeRow, error) {
+	rows, err := s.db.Query("SELECT project,forge,api_base,web_base,token_env,pr_path,notes FROM hm_forges ORDER BY project")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ForgeRow
+	for rows.Next() {
+		var f ForgeRow
+		if err := rows.Scan(&f.Project, &f.Forge, &f.APIBase, &f.WebBase, &f.TokenEnv, &f.PRPath, &f.Notes); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// PutForgeRow writes a project's forge row (CheckForgeRow refuses one a client cannot use).
+func (s *SQLite) PutForgeRow(f ForgeRow) error {
+	if f.Project == "" {
+		return fmt.Errorf("forge row: empty project")
+	}
+	if err := CheckForgeRow(f); err != nil {
+		return err
+	}
+	_, err := s.db.Exec("INSERT INTO hm_forges(project,forge,api_base,web_base,token_env,pr_path,notes) VALUES(?,?,?,?,?,?,?) "+
+		"ON CONFLICT(project) DO UPDATE SET forge=excluded.forge, api_base=excluded.api_base, web_base=excluded.web_base, "+
+		"token_env=excluded.token_env, pr_path=excluded.pr_path, notes=excluded.notes",
+		f.Project, f.Forge, f.APIBase, f.WebBase, or(f.TokenEnv, forgeTokenEnv(f.Forge)), or(f.PRPath, forgePRPath(f.Forge)), f.Notes)
+	return err
+}
+
+// RemoveForgeRow deletes a project's forge row (it falls back to GitHub); false means there was none.
+func (s *SQLite) RemoveForgeRow(project string) (bool, error) {
+	res, err := s.db.Exec("DELETE FROM hm_forges WHERE project=?", project)
 	if err != nil {
 		return false, err
 	}
