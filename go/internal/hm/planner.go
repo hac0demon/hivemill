@@ -343,7 +343,7 @@ func (r *Runner) plannerRevive(now time.Time, why string) {
 	if err == nil {
 		err = r.launchedLive(PlannerName)
 	}
-	if err != nil && sid != "" && !errors.Is(err, ErrTrustPrompt) { // one fresh session, never a loop
+	if err != nil && sid != "" && !startupBlocked(err) { // one fresh session, never a loop
 		r.printf("planner: resume of %s failed (%v); starting a new session\n", sid, firstLine(err.Error()))
 		r.Close(PlannerName)
 		if err = r.launchPlanner("", r.plannerKickoff()); err == nil {
@@ -1291,7 +1291,7 @@ func (r *Runner) syncHeldAsks() {
 }
 
 func tierHoldReason(why string) bool {
-	return why == "tier T3 is above "+MaxMechTier+"; the owner merges"
+	return baseHold(why) == "tier T3 is above "+MaxMechTier+"; the owner merges"
 }
 
 func heldRef(x *Run) string {
@@ -1341,6 +1341,9 @@ func (r *Runner) fileHeldAsk(s *SQLite, x *Run, why string) {
 		}
 		q = fmt.Sprintf("%s is held for you: %s. %s. %s %s The PR must remain at that head. Do not merge without a successful gate. The log ends:\n%s",
 			x.Task, why, pr, r.automaticRuns(x, c.Head), repair, tail)
+	}
+	if holdCut(x, why) { // the hold keeps its short text, which sameHold compares; the reasons are whole in run status
+		q += " The judge reasons are cut above; full reasons: " + holdStatusCmd(x.Task)
 	}
 	to, item := heldAskRoute(x)
 	if to != AskToOwner { // worded by addressee: a question to the boss does not read as the owner's

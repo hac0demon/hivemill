@@ -58,6 +58,7 @@ func TestObsLimitsPageMarksChangedAndNearAndWithholdsKeys(t *testing.T) {
 		`<a href="#lim-money">Money<span class="n">1 changed</span></a>`,
 		`<progress max="100" value="100" class="is-near" aria-label="Sessions at one time: share of the limit used"></progress>1 working now <span class="warn">limit reached</span>`,
 		`<code>hivemill config task_budget_usd 18</code>`,
+		`<code>hivemill config task_total_budget_usd off</code>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the page lacks %s", want)
