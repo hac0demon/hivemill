@@ -253,7 +253,7 @@ func TestHeldAnswerRestoresCloneWorktree(t *testing.T) {
 	hc := r.Tools.HC
 	r.Tools.HC = func(args ...string) (int, string, string) {
 		if args[0] == "ls" {
-			return 0, fmt.Sprintf(`{"machines":[{"name":"w1","state":"connected"}],"terminals":[{"name":%q,"state":"live"}]}`, run.Agent), ""
+			return 0, fmt.Sprintf(`{"machines":[{"name":"w1","state":"connected"}],"terminals":[{"name":%q,"state":"live","agent":"claude-code"}]}`, run.Agent), ""
 		}
 		return hc(args...)
 	}

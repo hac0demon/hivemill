@@ -494,9 +494,11 @@ func (r *Runner) waitReadyFor(name, rt string, max time.Duration) error {
 		}
 		list, ok := Terminals(r.Tools)
 		for _, pane := range list {
-			// Claude must be a live claude-code pane; other runtimes report their own agent, so a live pane
-			// that is idle, done, or still starting counts.
-			if !ok || pane.Name != name || (rt == RuntimeClaude && pane.Agent != "claude-code") || (pane.Status != "idle" && pane.Status != "done" && (rt == RuntimeClaude || pane.State != "live")) {
+			// Claude must be a live claude-code pane that is idle or done. Other runtimes report their own agent,
+			// so a live pane that is idle, done, or still starting counts.
+			if !ok || pane.Name != name ||
+				(rt == RuntimeClaude && (pane.Agent != "claude-code" || pane.State != "live" || (pane.Status != "idle" && pane.Status != "done"))) ||
+				(rt != RuntimeClaude && pane.Status != "idle" && pane.Status != "done" && pane.State != "live") {
 				continue
 			}
 			err := r.stuckAtTrust(name)

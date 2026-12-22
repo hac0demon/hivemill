@@ -232,6 +232,9 @@ func TestStandaloneModelRouting(t *testing.T) {
 			if err := s.SetCfg("session_machines", ""); err != nil {
 				t.Fatal(err)
 			}
+			// This test is about tier routing, not the Round-1 simple route: with the built-in tier rules the
+			// docs task is non-risky, so the simple route would otherwise pick simple_model.
+			_ = s.SetCfg("simple_model", "")
 			if _, err := s.db.Exec(`UPDATE projects SET id='factory'; UPDATE goals SET project_id='factory'`); err != nil {
 				t.Fatal(err)
 			}
